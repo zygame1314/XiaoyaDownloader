@@ -6,7 +6,7 @@
 // @description 🚀 小雅平台课件下载利器！批量下载、排序、筛选、导出等一应俱全！更多功能等你发掘！
 // @license     MIT
 // @author      Yi
-// @version     2.0.3
+// @version     2.0.4
 // @icon        https://www.ai-augmented.com/static/logo3.1dbbea8f.png
 // @homepageURL https://xiaoya.zygame1314.site
 // @supportURL  https://xiaoya.zygame1314.site
@@ -439,6 +439,116 @@ function handleStreamUrl(url, name) {
         navigator.clipboard.writeText(url).catch(() => { });
     }
 }
+const XY_DOWNLOADED_KEY = 'xy_downloaded_records_v1';
+function xyLoadDownloadedRecords() {
+    try {
+        const raw = localStorage.getItem(XY_DOWNLOADED_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+function xySaveDownloadedRecords(records) {
+    try {
+        const groupIds = Object.keys(records);
+        if (groupIds.length > 60) {
+            groupIds
+                .sort((a, b) => {
+                    const maxA = Math.max(0, ...Object.values(records[a] || {}).map(v => v?.downloadedAt || 0));
+                    const maxB = Math.max(0, ...Object.values(records[b] || {}).map(v => v?.downloadedAt || 0));
+                    return maxB - maxA;
+                })
+                .slice(60)
+                .forEach(id => delete records[id]);
+        }
+        localStorage.setItem(XY_DOWNLOADED_KEY, JSON.stringify(records));
+    } catch (e) {
+        console.warn('保存已下载记录失败:', e);
+    }
+}
+function xyParseTimestamp(value) {
+    if (!value) return NaN;
+    const num = Number(value);
+    if (!Number.isNaN(num) && num > 0) return num;
+    const parsed = Date.parse(String(value));
+    return Number.isNaN(parsed) ? NaN : parsed;
+}
+function xyGetDownloadStatus(groupId, resourceId, updatedAt) {
+    if (!groupId || !resourceId) return 'none';
+    const records = xyLoadDownloadedRecords();
+    const rec = records[String(groupId)]?.[String(resourceId)];
+    if (!rec) return 'none';
+    const remoteRaw = String(updatedAt || '').trim();
+    const savedRaw = String(rec.updatedAt || '').trim();
+    if (remoteRaw && savedRaw && remoteRaw !== savedRaw) {
+        const remoteTs = xyParseTimestamp(remoteRaw);
+        const savedTs = xyParseTimestamp(savedRaw);
+        if (!Number.isNaN(remoteTs) && !Number.isNaN(savedTs)) {
+            if (remoteTs > savedTs) return 'updated';
+        } else {
+            return 'updated';
+        }
+    }
+    return 'downloaded';
+}
+function xyRenderDownloadBadge(nameRow, status) {
+    if (!nameRow) return;
+    nameRow.querySelectorAll('.file-downloaded-badge, .file-updated-badge').forEach(el => el.remove());
+    if (status === 'downloaded') {
+        const badge = document.createElement('span');
+        badge.className = 'file-downloaded-badge';
+        badge.title = '已下载过该课件';
+        badge.innerHTML = `${xyIcon('check')}<span>已下载</span>`;
+        nameRow.appendChild(badge);
+    } else if (status === 'updated') {
+        const badge = document.createElement('span');
+        badge.className = 'file-updated-badge';
+        badge.title = '该课件在您上次下载后有更新';
+        badge.innerHTML = `${xyIcon('arrows-rotate')}<span>已更新</span>`;
+        nameRow.appendChild(badge);
+    }
+}
+function xyRefreshRowDownloadBadge(resourceId, groupId) {
+    if (!resourceId) return;
+    const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
+    const rows = document.querySelectorAll('#download_list .file-item');
+    for (const row of rows) {
+        const link = row.querySelector('a.download-link');
+        if (!link || String(link.getAttribute('data-resource-id')) !== String(resourceId)) continue;
+        const updatedAt = link.getAttribute('data-updated-at') || '';
+        const status = xyGetDownloadStatus(gid, resourceId, updatedAt);
+        row.setAttribute('data-dl-status', status);
+        const nameRow = row.querySelector('.file-name-row');
+        xyRenderDownloadBadge(nameRow, status);
+    }
+}
+function xyMarkResourceDownloaded(groupId, resourceId, updatedAt) {
+    const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
+    if (!gid || !resourceId) return;
+    const records = xyLoadDownloadedRecords();
+    const gKey = String(gid);
+    if (!records[gKey] || typeof records[gKey] !== 'object') {
+        records[gKey] = {};
+    }
+    records[gKey][String(resourceId)] = {
+        updatedAt: String(updatedAt || ''),
+        downloadedAt: Date.now()
+    };
+    xySaveDownloadedRecords(records);
+    xyRefreshRowDownloadBadge(resourceId, gid);
+}
+function xyUpdateSelectionCounts() {
+    const checked = document.querySelectorAll("#download_list .file-item input[type='checkbox'][data-visible='true']:checked").length;
+    const bulkBtn = document.getElementById('bulkDownloadButton');
+    if (bulkBtn) {
+        bulkBtn.innerHTML = `<span style="font-weight: bold;">${checked > 0 ? `批量下载 (${checked})` : '批量下载'}</span>`;
+    }
+    const exportBtn = document.getElementById('exportButton');
+    if (exportBtn) {
+        exportBtn.textContent = checked > 0 ? `导出文件 (${checked})` : '导出文件';
+    }
+}
 const LIST_SKIP_TYPES = new Set([1, 3, 7, 8, 11]);
 let hpFailedFileNotifier = null;
 function hpCountRenderable(list) {
@@ -619,6 +729,7 @@ async function parseContent() {
     download_list.innerHTML = '';
     const selectAllReset = document.getElementById('selectAllCheckbox');
     if (selectAllReset) selectAllReset.checked = false;
+    xyUpdateSelectionCounts();
     failedContainer = document.createElement('div');
     failedContainer.id = 'failedContainer';
     failedContainer.style.cssText = `
@@ -631,6 +742,24 @@ async function parseContent() {
         max-height: 200px;
         overflow-y: auto;
     `;
+    const retryAllBar = document.createElement('div');
+    retryAllBar.id = 'retryAllFailedBar';
+    retryAllBar.style.cssText = `
+        display: none;
+        justify-content: flex-end;
+        margin-bottom: 8px;
+    `;
+    const retryAllBtn = document.createElement('button');
+    retryAllBtn.type = 'button';
+    retryAllBtn.id = 'retryAllFailedBtn';
+    retryAllBtn.innerHTML = `${xyIcon('rotate-right')}<span>全部重试</span>`;
+    retryAllBtn.onclick = () => {
+        const retryBtns = Array.from(failedContainer.querySelectorAll('.failed-file .retry-btn'));
+        retryBtns.forEach((btn, idx) => {
+            setTimeout(() => btn.click(), idx * 150);
+        });
+    };
+    retryAllBar.appendChild(retryAllBtn);
     noErrorsMessage = document.createElement('div');
     noErrorsMessage.style.cssText = `
         display: none;
@@ -641,6 +770,7 @@ async function parseContent() {
     `;
     noErrorsMessage.textContent = '太棒了！没有任何错误 (≧▽≦)';
     failedToggleButton = document.createElement('button');
+    failedToggleButton.id = 'failedToggleButton';
     failedToggleButton.textContent = '显示失败项 (0)';
     failedToggleButton.style.cssText = `
         margin-top: 10px;
@@ -655,6 +785,7 @@ async function parseContent() {
     failedToggleButton.onclick = toggleFailedContainer;
     download_list.appendChild(failedToggleButton);
     download_list.appendChild(failedContainer);
+    failedContainer.appendChild(retryAllBar);
     failedContainer.appendChild(noErrorsMessage);
     updateFailedCount();
     function createFileItem(resource) {
@@ -672,6 +803,8 @@ async function parseContent() {
         checkbox.addEventListener('change', function () {
             updateTreeCheckbox(this);
             syncTreeWithDownloadList();
+            updateSelectAllCheckbox();
+            xyUpdateSelectionCounts();
         });
         var fileIconInfo = getFileIconInfo(file_name, isVideo);
         var fileIcon = document.createElement('span');
@@ -683,19 +816,20 @@ async function parseContent() {
         fileName.className = 'file-name';
         fileName.textContent = file_name;
         fileName.title = file_name;
+        const nameRow = document.createElement('div');
+        nameRow.className = 'file-name-row';
+        nameRow.appendChild(fileName);
         if (isVideo) {
-            const nameRow = document.createElement('div');
-            nameRow.className = 'file-name-row';
-            nameRow.appendChild(fileName);
             const videoBadge = document.createElement('span');
             videoBadge.className = 'file-video-badge';
             videoBadge.title = '视频资源，通过点播接口获取地址';
             videoBadge.innerHTML = `${xyIcon('film')}<span>视频</span>`;
             nameRow.appendChild(videoBadge);
-            file_info.appendChild(nameRow);
-        } else {
-            file_info.appendChild(fileName);
         }
+        const dlStatus = xyGetDownloadStatus(groupId, resource.id, resource.updated_at);
+        file_container.setAttribute('data-dl-status', dlStatus);
+        xyRenderDownloadBadge(nameRow, dlStatus);
+        file_info.appendChild(nameRow);
         var fileDetails = document.createElement('div');
         fileDetails.className = 'file-details';
         const svgIcons = {
@@ -754,7 +888,9 @@ async function parseContent() {
                     completedDownloads++;
                     updateTotalProgress();
                 } else {
-                    courseDownload(fileUrl, file_name);
+                    courseDownload(fileUrl, file_name).then(() => {
+                        xyMarkResourceDownloaded(groupId, resource.id, resource.updated_at);
+                    }).catch(() => { });
                 }
             } catch (error) {
                 console.error('获取下载链接失败:', error);
@@ -867,22 +1003,25 @@ async function parseContent() {
     }
     download_list.appendChild(fragment);
     function toggleFailedContainer() {
+        const count = failedContainer.querySelectorAll('.failed-file').length;
         if (failedContainer.style.display === 'none') {
             failedContainer.style.display = 'block';
-            failedToggleButton.textContent = '隐藏失败项 (' + (failedContainer.children.length - 1) + ')';
+            failedToggleButton.textContent = '隐藏失败项 (' + count + ')';
         } else {
             failedContainer.style.display = 'none';
-            failedToggleButton.textContent = '显示失败项 (' + (failedContainer.children.length - 1) + ')';
+            failedToggleButton.textContent = '显示失败项 (' + count + ')';
         }
     }
     function updateFailedCount() {
-        const count = failedContainer.children.length - 1;
+        const count = failedContainer.querySelectorAll('.failed-file').length;
         failedToggleButton.textContent = (failedContainer.style.display === 'none' ? '显示' : '隐藏') + '失败项 (' + count + ')';
         if (count > 0) {
             failedToggleButton.style.display = 'block';
+            retryAllBar.style.display = 'flex';
             noErrorsMessage.style.display = 'none';
         } else {
             failedToggleButton.style.display = 'none';
+            retryAllBar.style.display = 'none';
             noErrorsMessage.style.display = 'block';
         }
     }
@@ -937,9 +1076,6 @@ async function parseContent() {
             setTimeout(() => {
                 failedItem.remove();
                 updateFailedCount();
-                if (failedContainer.children.length === 1) {
-                    noErrorsMessage.style.display = 'block';
-                }
                 const rows = document.querySelectorAll('#download_list .file-item');
                 for (const row of rows) {
                     const link = row.querySelector('a.download-link');
@@ -1798,6 +1934,7 @@ let totalProgressBar;
 let totalProgressText;
 let totalDownloads = 0;
 let completedDownloads = 0;
+let totalProgressResetTimer = null;
 if (!wrapperContainer) {
     wrapperContainer = document.createElement('div');
     wrapperContainer.id = 'downloadsWrapperContainer';
@@ -1808,59 +1945,54 @@ if (!wrapperContainer) {
         zIndex: '9999',
         display: 'flex',
         alignItems: 'center',
-        overflow: 'visible',
-        transition: 'transform 0.3s ease-in-out',
-        transform: 'none'
+        overflow: 'visible'
     });
     downloadsContainer = document.createElement('div');
     downloadsContainer.id = 'downloadsContainer';
     Object.assign(downloadsContainer.style, {
         position: 'relative',
-        bottom: 'auto',
-        left: 'auto',
-        right: 'auto',
         zIndex: '9999',
         backgroundColor: '#FFF3E0',
-        boxShadow: '0 4px 8px 0 rgba(0, 0, 0, 0.2)',
         borderRadius: '8px',
-        padding: '30px',
+        padding: '16px',
         width: 'auto',
         minWidth: '600px',
         boxSizing: 'border-box',
         margin: '0 auto',
         border: '1px solid #FFD180',
-        transition: 'transform 0.3s ease-in-out',
-        maxHeight: '190px',
+        maxHeight: '260px',
         overflowY: 'auto',
-        overflowX: 'hidden',
+        overflowX: 'hidden'
     });
     wrapperContainer.appendChild(downloadsContainer);
     totalProgressBar = document.createElement('div');
     totalProgressBar.id = 'totalProgressBar';
     Object.assign(totalProgressBar.style, {
         width: '100%',
-        height: '10px',
-        backgroundColor: '#E0E0E0',
-        borderRadius: '5px',
+        height: '7px',
+        backgroundColor: '#eadfcc',
+        borderRadius: '999px',
         overflow: 'hidden',
-        marginBottom: '10px'
+        marginBottom: '10px',
+        display: 'none'
     });
-    let totalProgressInner = document.createElement('div');
+    const totalProgressInner = document.createElement('div');
     Object.assign(totalProgressInner.style, {
         width: '0%',
         height: '100%',
-        backgroundColor: '#4CAF50',
-        borderRadius: '5px',
-        transition: 'width 0.3s'
+        backgroundColor: '#e8890c',
+        borderRadius: '999px'
     });
     totalProgressBar.appendChild(totalProgressInner);
     totalProgressText = document.createElement('div');
     totalProgressText.id = 'totalProgressText';
     Object.assign(totalProgressText.style, {
-        textAlign: 'center',
-        marginBottom: '10px',
-        fontWeight: 'bold',
-        color: '#4CAF50'
+        display: 'none',
+        textAlign: 'left',
+        marginBottom: '6px',
+        fontSize: '12px',
+        fontWeight: '600',
+        color: '#5b462e'
     });
     totalProgressText.textContent = '总进度: 0%';
     downloadsContainer.appendChild(totalProgressText);
@@ -1869,9 +2001,12 @@ if (!wrapperContainer) {
 function addDownloadsContainer() {
     document.body.appendChild(wrapperContainer);
 }
+function getActiveProgressItems() {
+    return downloadsContainer.querySelectorAll('.xy-dl-item:not(.xy-dl-leaving)');
+}
 function updateIndicator() {
     let indicator = document.getElementById('progressIndicator');
-    let progressBarCount = downloadsContainer.querySelectorAll('.progressBar').length;
+    const activeCount = getActiveProgressItems().length;
     if (!indicator) {
         indicator = document.createElement('div');
         indicator.id = 'progressIndicator';
@@ -1880,423 +2015,307 @@ function updateIndicator() {
             top: '10px',
             right: '10px',
             zIndex: '10000',
-            backgroundColor: '#f00',
-            backgroundImage: 'linear-gradient(to bottom right, #ffcc80, #ff8c00)',
-            color: 'white',
-            textShadow: '0px 1px 2px rgba(0, 0, 0, 0.7)',
-            borderRadius: '50%',
-            width: '20px',
-            height: '20px',
+            backgroundColor: '#e8890c',
+            color: '#fff',
+            borderRadius: '999px',
+            minWidth: '18px',
+            height: '18px',
+            padding: '0 5px',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            fontSize: '12px',
-            fontWeight: 'bold',
-            boxShadow: '0px 2px 4px rgba(0, 0, 0, 0.4)',
-            transition: 'background-color 0.3s, box-shadow 0.3s'
+            fontSize: '11px',
+            fontWeight: '700'
         });
         wrapperContainer.appendChild(indicator);
     }
-    indicator.textContent = progressBarCount;
-    indicator.style.display = progressBarCount > 0 ? 'flex' : 'none';
+    indicator.textContent = String(activeCount);
+    indicator.style.display = activeCount > 0 ? 'flex' : 'none';
     const transferBadge = document.getElementById('xy-transfer-badge');
     if (transferBadge) {
-        transferBadge.textContent = String(progressBarCount);
-        transferBadge.hidden = progressBarCount === 0;
+        transferBadge.textContent = String(activeCount);
+        transferBadge.hidden = activeCount === 0;
     }
 }
 function updateDownloadsContainerVisibility() {
-    const nonEmptyNodes = Array.from(downloadsContainer.children).filter(child =>
-        !child.classList.contains('slide-out') &&
-        child.tagName !== 'P' &&
-        child.id !== 'progressIndicator' &&
-        child.id !== 'totalProgressBar' &&
-        child.id !== 'totalProgressText'
-    );
-    if (nonEmptyNodes.length === 0) {
-        if (!downloadsContainer.querySelector('p')) {
-            let emptyText = document.createElement('p');
-            emptyText.innerHTML = `
-                暂无下载内容 ᓚᘏᗢ<br>
-                <span style="font-size: 10px;">(在「课件」页添加任务吧~)</span>
-            `;
-            Object.assign(emptyText.style, {
-                color: '#FF9800',
+    const hasActiveItems = getActiveProgressItems().length > 0;
+    const emptyText = downloadsContainer.querySelector('p.xy-dl-empty');
+    if (!hasActiveItems) {
+        if (!emptyText) {
+            const p = document.createElement('p');
+            p.className = 'xy-dl-empty';
+            p.innerHTML = `暂无下载内容 ᓚᘏᗢ<br><span style="font-size: 11px; font-weight: 400; color: #9a8972;">（在「课件」页添加任务即可查看进度）</span>`;
+            Object.assign(p.style, {
+                color: '#b36a00',
                 textAlign: 'center',
-                fontSize: '16px',
-                fontWeight: 'bold',
-                padding: '20px',
-                marginTop: '15px',
-                borderRadius: '8px',
-                opacity: '0',
-                transition: 'opacity 1s ease-in-out, transform 1s',
-                transform: 'translateY(-20px)',
-                top: '50%'
+                fontSize: '13px',
+                fontWeight: '600',
+                padding: '14px 8px',
+                margin: '0',
+                lineHeight: '1.6'
             });
-            setTimeout(() => {
-                emptyText.style.opacity = '1';
-                emptyText.style.transform = 'translateY(0)';
-            }, 100);
-            emptyText.animate([
-                { transform: 'translateY(0)' },
-                { transform: 'translateY(-10px)' },
-                { transform: 'translateY(0)' }
-            ], {
-                duration: 3000,
-                iterations: Infinity,
-                easing: 'ease-in-out'
-            });
-            downloadsContainer.appendChild(emptyText);
+            downloadsContainer.appendChild(p);
         }
         wrapperContainer.style.display = isProgressBarVisible ? 'flex' : 'none';
-        if (totalProgressBar) totalProgressBar.style.display = 'none';
-        if (totalProgressText) totalProgressText.style.display = 'none';
-    } else {
-        let emptyText = downloadsContainer.querySelector('p');
-        if (emptyText) {
-            downloadsContainer.removeChild(emptyText);
-        }
-        if (totalProgressBar) totalProgressBar.style.display = 'block';
-        if (totalProgressText) totalProgressText.style.display = 'block';
+    } else if (emptyText) {
+        emptyText.remove();
     }
-    updateTotalProgress();
+}
+function hideTotalProgressNow() {
+    clearTimeout(totalProgressResetTimer);
+    totalProgressResetTimer = null;
+    totalDownloads = 0;
+    completedDownloads = 0;
+    if (totalProgressBar) {
+        totalProgressBar.style.display = 'none';
+        const inner = totalProgressBar.firstChild;
+        if (inner) inner.style.width = '0%';
+    }
+    if (totalProgressText) {
+        totalProgressText.style.display = 'none';
+    }
 }
 function updateTotalProgress() {
-    if (totalDownloads === 0) {
-        totalProgressBar.classList.add('hidden');
-        totalProgressText.classList.add('hidden');
-        setTimeout(() => {
-            totalProgressBar.style.display = 'none';
-            totalProgressText.style.display = 'none';
-            totalProgressBar.classList.remove('hidden');
-            totalProgressText.classList.remove('hidden');
-        }, 500);
+    if (!totalProgressBar || !totalProgressText) return;
+    clearTimeout(totalProgressResetTimer);
+    totalProgressResetTimer = null;
+    if (totalDownloads <= 0) {
+        hideTotalProgressNow();
         return;
     }
-    if (totalProgressBar.style.display === 'none') {
-        totalProgressBar.style.display = 'block';
-        totalProgressText.style.display = 'block';
-        totalProgressBar.offsetHeight;
-        totalProgressText.offsetHeight;
-        totalProgressBar.classList.add('visible');
-        totalProgressText.classList.add('visible');
+    if (completedDownloads > totalDownloads) {
+        completedDownloads = totalDownloads;
     }
-    if (completedDownloads === 0) {
-        const progressInner = totalProgressBar.firstChild;
-        progressInner.style.width = '0%';
-        progressInner.style.backgroundColor = 'hsl(0, 100%, 35%)';
-        totalProgressText.style.color = 'hsl(0, 100%, 35%)';
-        totalProgressText.textContent = `总进度: 0.00% (0/${totalDownloads})`;
-        return;
-    }
-    const progressPercentage = (completedDownloads / totalDownloads) * 100;
-    const nextProgressPoint = ((completedDownloads + 0.5) / totalDownloads) * 100;
+    let activeFraction = 0;
+    getActiveProgressItems().forEach(item => {
+        const frac = parseFloat(item.dataset.progress || '0');
+        if (!Number.isNaN(frac) && frac > 0) {
+            activeFraction += Math.min(1, frac);
+        }
+    });
+    const effectiveCompleted = Math.min(totalDownloads, completedDownloads + activeFraction);
+    const pct = Math.min(100, Math.round((effectiveCompleted / totalDownloads) * 100));
+    const done = completedDownloads >= totalDownloads;
     const progressInner = totalProgressBar.firstChild;
-    const startProgress = parseFloat(progressInner.style.width) || 0;
-    const duration = 500;
-    const startTime = performance.now();
-    function animate(currentTime) {
-        const elapsed = currentTime - startTime;
-        const progress = Math.min(elapsed / duration, 1);
-        const easeProgress = 1 - Math.pow(1 - progress, 3);
-        let currentProgress;
-        if (completedDownloads < totalDownloads) {
-            currentProgress = startProgress + (nextProgressPoint - startProgress) * easeProgress;
-        } else {
-            currentProgress = startProgress + (progressPercentage - startProgress) * easeProgress;
-        }
-        progressInner.style.width = `${currentProgress}%`;
-        const hue = Math.floor(120 * (currentProgress / 100));
-        const color = `hsl(${hue}, 100%, 35%)`;
-        progressInner.style.backgroundColor = color;
-        totalProgressText.style.color = color;
-        totalProgressText.textContent = `总进度: ${currentProgress.toFixed(2)}% (${completedDownloads}/${totalDownloads})`;
-        if (progress < 1) {
-            requestAnimationFrame(animate);
-        } else if (progressPercentage === 100) {
-            progressInner.style.backgroundColor = '#4CAF50';
-            totalProgressText.style.color = '#4CAF50';
-            setTimeout(() => {
-                totalProgressBar.classList.add('hidden');
-                totalProgressText.classList.add('hidden');
-                setTimeout(() => {
-                    totalProgressBar.style.display = 'none';
-                    totalProgressText.style.display = 'none';
-                    totalProgressBar.classList.remove('hidden', 'visible');
-                    totalProgressText.classList.remove('hidden', 'visible');
-                    totalDownloads = 0;
-                    completedDownloads = 0;
-                }, 500);
-            }, 1500);
-        }
+    totalProgressText.style.display = 'block';
+    totalProgressBar.style.display = 'block';
+    if (progressInner) {
+        progressInner.style.width = `${done ? 100 : pct}%`;
+        progressInner.style.backgroundColor = done ? '#2f9e5b' : '#e8890c';
     }
-    requestAnimationFrame(animate);
+    totalProgressText.style.color = done ? '#2f7d4b' : '#5b462e';
+    totalProgressText.textContent = done
+        ? `全部完成 (${completedDownloads}/${totalDownloads})`
+        : `总进度 ${completedDownloads}/${totalDownloads} (${pct}%)`;
+    if (done) {
+        totalProgressResetTimer = setTimeout(() => {
+            if (completedDownloads >= totalDownloads && getActiveProgressItems().length === 0) {
+                hideTotalProgressNow();
+                updateDownloadsContainerVisibility();
+                if (typeof xyScheduleDrawerFit === 'function') xyScheduleDrawerFit();
+            }
+        }, 700);
+    }
 }
 if (!document.getElementById('total-progress-styles')) {
     const style = document.createElement('style');
     style.id = 'total-progress-styles';
     style.textContent = `
-        #totalProgressBar, #totalProgressText {
-            opacity: 0;
-            transform: translateY(20px);
-            transition: opacity 0.5s ease-out, transform 0.5s ease-out;
-        }
-        #totalProgressBar.visible, #totalProgressText.visible {
-            opacity: 1;
-            transform: translateY(0);
-        }
-        #totalProgressBar.hidden, #totalProgressText.hidden {
-            opacity: 0;
-            transform: translateY(-20px);
-            transition: opacity 0.5s ease-in, transform 0.5s ease-in;
-        }
         #totalProgressBar > div {
-            transition: width 0.5s ease-in-out, background-color 0.5s ease-in-out;
-            background-image: linear-gradient(
-                45deg,
-                rgba(255, 255, 255, 0.15) 25%,
-                transparent 25%,
-                transparent 50%,
-                rgba(255, 255, 255, 0.15) 50%,
-                rgba(255, 255, 255, 0.15) 75%,
-                transparent 75%,
-                transparent
-            );
-            background-size: 40px 40px;
-            animation: progress-bar-stripes 1s linear infinite;
+            transition: width 0.16s linear, background-color 0.2s ease;
         }
-        @keyframes progress-bar-stripes {
-            from { background-position: 40px 0; }
-            to { background-position: 0 0; }
+        .xy-dl-item {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 9px 10px;
+            margin-top: 8px;
+            border: 1px solid #efe3cf;
+            border-radius: 10px;
+            background: #fff;
+            transition: opacity 0.16s ease, transform 0.16s ease;
+        }
+        .xy-dl-item.xy-dl-leaving {
+            opacity: 0;
+            transform: translateY(-4px);
+            pointer-events: none;
+        }
+        .xy-dl-head {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            min-width: 0;
+        }
+        .xy-dl-name {
+            flex: 1;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #4b3722;
+        }
+        .xy-dl-pct {
+            flex-shrink: 0;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #c56a00;
+            font-variant-numeric: tabular-nums;
+        }
+        .xy-dl-stop {
+            flex-shrink: 0;
+            height: 22px;
+            padding: 0 8px;
+            border: 1px solid #f0cfc6;
+            border-radius: 6px;
+            background: #fff5f2;
+            color: #c0523c;
+            font-size: 11px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+        .xy-dl-stop:hover {
+            background: #ffe8e2;
+        }
+        .xy-dl-track {
+            width: 100%;
+            height: 6px;
+            border-radius: 999px;
+            background: #f1e6d4;
+            overflow: hidden;
+        }
+        .xy-dl-bar {
+            height: 100%;
+            width: 0%;
+            border-radius: 999px;
+            background: #e8890c;
+            transition: width 0.12s linear;
+        }
+        .xy-dl-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 11px;
+            color: #9a8972;
+            font-variant-numeric: tabular-nums;
         }
     `;
     document.head.appendChild(style);
 }
-updateIndicator()
+updateIndicator();
 updateDownloadsContainerVisibility();
+function removeProgressItem(progressContainer) {
+    if (!progressContainer || !progressContainer.parentNode) return;
+    progressContainer.classList.add('xy-dl-leaving');
+    const isVisible = progressContainer.offsetParent !== null && !progressContainer.closest('[hidden]');
+    updateIndicator();
+    updateDownloadsContainerVisibility();
+    if (!isVisible) {
+        progressContainer.remove();
+        updateIndicator();
+        updateDownloadsContainerVisibility();
+        return;
+    }
+    setTimeout(() => {
+        progressContainer.remove();
+        updateIndicator();
+        updateDownloadsContainerVisibility();
+        if (typeof xyScheduleDrawerFit === 'function') xyScheduleDrawerFit();
+    }, 160);
+}
 function courseDownload(file_url, file_name) {
     return new Promise((resolve, reject) => {
         const videoGuess = isVideoFile('', file_name) || isStreamUrl(file_url) || /vod\./i.test(String(file_url));
         file_name = ensureFileName(file_name, file_url, videoGuess);
         const useThirdPartyDownload = localStorage.getItem('useThirdPartyDownload') === 'true';
         const token = getCookie();
-        const downloadsContainer = document.getElementById('downloadsContainer');
+        const container = document.getElementById('downloadsContainer') || downloadsContainer;
         const controller = new AbortController();
         const signal = controller.signal;
-        const progressText = document.createElement('span');
-        const progressBar = document.createElement('div');
-        const progressBarContainer = document.createElement('div');
         const progressContainer = document.createElement('div');
+        progressContainer.className = 'xy-dl-item';
+        progressContainer.dataset.progress = '0';
+        const headRow = document.createElement('div');
+        headRow.className = 'xy-dl-head';
+        const progressText = document.createElement('span');
+        progressText.className = 'xy-dl-name';
+        progressText.textContent = file_name;
+        progressText.title = file_name;
         const progressPercentText = document.createElement('span');
-        const speedAndTimeContainer = document.createElement('div');
-        const speedText = document.createElement('span');
-        const remainingTimeText = document.createElement('span');
-        const styles = {
-            progressText: {
-                color: '#FF9800',
-                fontWeight: 'bold',
-                fontSize: '16px',
-                textShadow: '1px 1px 2px rgba(0, 0, 0, 0.1)',
-                padding: '5px 0',
-                borderRadius: '4px'
-            },
-            progressBar: {
-                height: '18px',
-                width: '0%',
-                borderRadius: '8px',
-                className: 'progressBar'
-            },
-            progressBarContainer: {
-                background: '#E0E0E0',
-                borderRadius: '8px',
-                height: '18px',
-                width: '100%',
-                overflow: 'hidden',
-                position: 'relative'
-            },
-            progressContainer: {
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'space-around'
-            },
-            progressPercentText: {
-                fontSize: '16px',
-                marginLeft: '10px',
-                position: 'absolute',
-                left: '0',
-                top: '0',
-                width: '100%',
-                textAlign: 'center',
-                lineHeight: '18px',
-                zIndex: '1',
-                fontWeight: 'bold'
-            },
-            speedAndTimeContainer: {
-                display: 'flex',
-                justifyContent: 'space-between',
-                width: '100%',
-                marginTop: '5px'
-            },
-            speedText: {
-                fontSize: '14px',
-                color: '#4CAF50',
-                fontWeight: 'bold'
-            },
-            remainingTimeText: {
-                fontSize: '14px',
-                color: '#4CAF50',
-                fontWeight: 'bold'
-            }
-        };
-        Object.assign(progressText.style, styles.progressText);
-        Object.assign(progressBar.style, styles.progressBar);
-        Object.assign(progressBarContainer.style, styles.progressBarContainer);
-        Object.assign(progressContainer.style, styles.progressContainer);
-        Object.assign(progressPercentText.style, styles.progressPercentText);
-        Object.assign(speedAndTimeContainer.style, styles.speedAndTimeContainer);
-        Object.assign(speedText.style, styles.speedText);
-        Object.assign(remainingTimeText.style, styles.remainingTimeText);
-        progressText.innerText = `正在下载: ${file_name}`;
-        progressBar.className = 'progressBar';
-        speedText.innerText = '速度: 0 B/s';
-        remainingTimeText.innerText = '剩余时间: 计算中...';
+        progressPercentText.className = 'xy-dl-pct';
+        progressPercentText.textContent = '0%';
+        const stopButton = document.createElement('button');
+        stopButton.type = 'button';
+        stopButton.className = 'xy-dl-stop';
+        stopButton.textContent = '停止';
+        headRow.appendChild(progressText);
+        headRow.appendChild(progressPercentText);
+        headRow.appendChild(stopButton);
+        const progressBarContainer = document.createElement('div');
+        progressBarContainer.className = 'xy-dl-track';
+        const progressBar = document.createElement('div');
+        progressBar.className = 'xy-dl-bar progressBar';
         progressBarContainer.appendChild(progressBar);
-        progressContainer.appendChild(progressText);
+        const metaRow = document.createElement('div');
+        metaRow.className = 'xy-dl-meta';
+        const fileSizeSpan = document.createElement('span');
+        fileSizeSpan.textContent = useThirdPartyDownload ? '交由浏览器/第三方下载' : '连接中...';
+        const speedText = document.createElement('span');
+        speedText.textContent = '';
+        const remainingTimeText = document.createElement('span');
+        remainingTimeText.textContent = '';
+        metaRow.appendChild(fileSizeSpan);
+        metaRow.appendChild(speedText);
+        metaRow.appendChild(remainingTimeText);
+        progressContainer.appendChild(headRow);
         progressContainer.appendChild(progressBarContainer);
-        progressBarContainer.appendChild(progressPercentText);
-        speedAndTimeContainer.appendChild(speedText);
-        speedAndTimeContainer.appendChild(remainingTimeText);
-        progressContainer.appendChild(speedAndTimeContainer);
-        progressContainer.classList.add('slide-in');
-        downloadsContainer.appendChild(progressContainer);
-        updateIndicator();
-        updateDownloadsContainerVisibility();
+        progressContainer.appendChild(metaRow);
+        container.appendChild(progressContainer);
         window.AbortController = window.AbortController || {};
         window.AbortController[file_name] = controller;
-        const controlContainer = document.createElement('div');
-        const fileSizeSpan = document.createElement('span');
-        const stopButton = document.createElement('button');
-        Object.assign(controlContainer.style, {
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            width: '100%'
-        });
-        Object.assign(fileSizeSpan.style, {
-            fontSize: '14px',
-            marginRight: 'auto',
-            fontWeight: 'bold'
-        });
-        Object.assign(stopButton.style, {
-            padding: '5px 10px',
-            border: 'none',
-            borderRadius: '5px',
-            backgroundColor: '#FF4136',
-            color: 'white',
-            cursor: 'pointer',
-            fontSize: '14px',
-            fontWeight: 'bold',
-            boxShadow: '0 2px 4px rgba(0, 0, 0, 0.2)',
-            transition: 'transform 0.3s ease',
-            marginTop: '10px'
-        });
-        stopButton.textContent = '停止';
-        stopButton.onclick = () => {
-            console.log(`尝试停止下载: ${file_name}`);
-            controller.abort();
-            progressContainer.classList.add('slide-out');
-            progressContainer.addEventListener('animationend', () => {
-                progressContainer.remove();
-                completedDownloads++;
-                updateIndicator();
-                updateDownloadsContainerVisibility();
-                if (completedDownloads >= totalDownloads) {
-                    setTimeout(() => {
-                        totalProgressBar.classList.add('hidden');
-                        totalProgressText.classList.add('hidden');
-                        setTimeout(() => {
-                            totalProgressBar.style.display = 'none';
-                            totalProgressText.style.display = 'none';
-                            totalProgressBar.classList.remove('hidden', 'visible');
-                            totalProgressText.classList.remove('hidden', 'visible');
-                            totalDownloads = 0;
-                            completedDownloads = 0;
-                        }, 500);
-                    }, 1500);
-                }
-            }, { once: true });
+        let settled = false;
+        const finishTask = (ok, err) => {
+            if (settled) return;
+            settled = true;
+            progressContainer.dataset.progress = '1';
+            completedDownloads++;
+            removeProgressItem(progressContainer);
+            updateTotalProgress();
+            if (ok) resolve();
+            else reject(err);
         };
-        controlContainer.appendChild(fileSizeSpan);
-        controlContainer.appendChild(stopButton);
-        progressContainer.appendChild(controlContainer);
-        addProgressBarStyles();
+        stopButton.onclick = () => {
+            controller.abort();
+            finishTask(false, new DOMException('Aborted', 'AbortError'));
+        };
         updateIndicator();
         updateDownloadsContainerVisibility();
+        updateTotalProgress();
         saveDownloadHistory(file_name, file_url);
         if (useThirdPartyDownload) {
             handleThirdPartyDownload(file_url, file_name, progressBar, progressPercentText, progressContainer, () => {
-                completedDownloads++;
-                updateTotalProgress();
-                resolve();
+                finishTask(true);
             });
         } else {
             handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar, progressPercentText,
                 speedText, remainingTimeText, progressContainer, file_name, () => {
-                    completedDownloads++;
-                    updateTotalProgress();
-                    resolve();
-                }, reject);
+                    finishTask(true);
+                }, err => {
+                    finishTask(false, err);
+                });
         }
     });
 }
 function addProgressBarStyles() {
-    if (!document.getElementById('progress-bar-styles')) {
-        let styles = document.createElement('style');
-        styles.id = 'progress-bar-styles';
-        styles.textContent = `
-            .progressBar {
-                background-color: #FF9800;
-                background-image: repeating-linear-gradient(
-                    45deg,
-                    rgba(255, 255, 255, 0.15) 25%,
-                    transparent 25%,
-                    transparent 50%,
-                    rgba(255, 255, 255, 0.15) 50%,
-                    rgba(255, 255, 255, 0.15) 75%,
-                    transparent 75%,
-                    transparent
-                );
-                background-size: 40px 40px;
-                animation: moveBackground 2s linear infinite;
-            }
-            @keyframes moveBackground {
-                from { background-position: 0 0; }
-                to { background-position: 40px 0; }
-            }
-            .slide-in {
-                animation: progressSlideIn 0.5s ease-out forwards;
-            }
-            .slide-out {
-                animation: progressSlideOut 0.5s ease-in forwards;
-            }
-            @keyframes progressSlideIn {
-                from { transform: translateX(100%); opacity: 0; }
-                to { transform: translateX(0); opacity: 1; }
-            }
-            @keyframes progressSlideOut {
-                from { transform: translateX(0); opacity: 1; }
-                to { transform: translateX(100%); opacity: 0; }
-            }
-        `;
-        document.head.appendChild(styles);
-    }
+    // 样式已内聚在 total-progress-styles 中，保留空函数兼容旧调用
 }
 function bytesToSize(bytes) {
     const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
-    if (bytes === 0) return '0 Byte';
-    const i = parseInt(Math.floor(Math.log(bytes) / Math.log(1024)));
-    return (bytes / Math.pow(1024, i)).toFixed(2) + ' ' + sizes[i];
+    if (!bytes || bytes <= 0) return '0 B';
+    const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+    return (bytes / Math.pow(1024, i)).toFixed(i === 0 ? 0 : 1) + ' ' + sizes[i];
 }
 function handleThirdPartyDownload(file_url, file_name, progressBar, progressPercentText, progressContainer, resolve) {
     const downloadLink = document.createElement('a');
@@ -2306,28 +2325,17 @@ function handleThirdPartyDownload(file_url, file_name, progressBar, progressPerc
     document.body.appendChild(downloadLink);
     downloadLink.click();
     document.body.removeChild(downloadLink);
-    let progress = 0;
-    const interval = setInterval(() => {
-        progress += 10;
-        if (progress <= 100) {
-            progressBar.style.width = `${progress}%`;
-            progressPercentText.innerText = `${progress}%`;
-        } else {
-            clearInterval(interval);
-            progressContainer.classList.add('slide-out');
-            progressContainer.addEventListener('animationend', () => {
-                progressContainer.remove();
-                updateIndicator();
-                updateDownloadsContainerVisibility();
-                resolve();
-            }, { once: true });
-        }
-    }, 200);
+    progressContainer.dataset.progress = '1';
+    progressBar.style.width = '100%';
+    progressPercentText.textContent = '100%';
+    setTimeout(() => {
+        resolve();
+    }, 350);
 }
 function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar, progressPercentText, speedText, remainingTimeText, progressContainer, file_name, resolve, reject) {
-    let startTime = Date.now();
-    let lastUpdateTime = startTime;
-    let lastReceivedBytes = 0;
+    let lastSpeedTime = Date.now();
+    let lastSpeedBytes = 0;
+    let lastUiUpdate = 0;
     fetch(file_url, {
         signal,
         headers: {
@@ -2335,18 +2343,12 @@ function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar,
         }
     })
         .then(response => {
-            const contentLength = response.headers.get('Content-Length');
-            if (contentLength) {
-                const fileSize = bytesToSize(contentLength);
-                fileSizeSpan.innerText = `文件大小: ${fileSize}`;
-            } else {
-                fileSizeSpan.innerText = `无法获取文件大小`;
-                updateIndicator();
-                updateDownloadsContainerVisibility();
-            }
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const contentLength = parseInt(response.headers.get('Content-Length') || '0', 10) || 0;
+            fileSizeSpan.textContent = contentLength > 0 ? bytesToSize(contentLength) : '大小未知';
             const reader = response.body.getReader();
             let receivedBytes = 0;
-            let chunks = [];
+            const chunks = [];
             function processResult(result) {
                 if (result.done) {
                     const blob = new Blob(chunks, { type: 'application/octet-stream' });
@@ -2357,42 +2359,45 @@ function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar,
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
-                    URL.revokeObjectURL(downloadUrl);
-                    progressContainer.classList.add('slide-out');
-                    progressContainer.addEventListener('animationend', () => {
-                        progressContainer.remove();
-                        updateIndicator();
-                        updateDownloadsContainerVisibility();
-                        resolve();
-                    }, { once: true });
+                    setTimeout(() => URL.revokeObjectURL(downloadUrl), 10000);
+                    progressBar.style.width = '100%';
+                    progressPercentText.textContent = '100%';
+                    progressContainer.dataset.progress = '1';
+                    resolve();
                     return;
                 }
                 chunks.push(result.value);
                 receivedBytes += result.value.length;
-                let percentComplete = (receivedBytes / contentLength) * 100;
-                progressBar.style.width = `${percentComplete.toFixed(2)}%`;
-                progressPercentText.innerText = `${percentComplete.toFixed(2)}%`;
-                const currentTime = Date.now();
-                const timeDiff = (currentTime - lastUpdateTime) / 1000;
-                if (timeDiff >= 1) {
-                    const bytesPerSecond = (receivedBytes - lastReceivedBytes) / timeDiff;
-                    const speed = bytesToSize(bytesPerSecond) + '/s';
-                    speedText.innerText = `速度: ${speed}`;
-                    const remainingBytes = contentLength - receivedBytes;
-                    const remainingTime = remainingBytes / bytesPerSecond;
-                    const remainingTimeFormatted = formatTime(remainingTime);
-                    remainingTimeText.innerText = `剩余: ${remainingTimeFormatted}`;
-                    lastUpdateTime = currentTime;
-                    lastReceivedBytes = receivedBytes;
+                const now = Date.now();
+                if (now - lastUiUpdate >= 100) {
+                    lastUiUpdate = now;
+                    if (contentLength > 0) {
+                        const fraction = Math.min(1, receivedBytes / contentLength);
+                        const pct = Math.round(fraction * 100);
+                        progressContainer.dataset.progress = fraction.toFixed(3);
+                        progressBar.style.width = `${pct}%`;
+                        progressPercentText.textContent = `${pct}%`;
+                        updateTotalProgress();
+                    } else {
+                        progressPercentText.textContent = bytesToSize(receivedBytes);
+                    }
                 }
-                reader.read().then(processResult);
+                const timeDiff = (now - lastSpeedTime) / 1000;
+                if (timeDiff >= 0.4) {
+                    const bytesPerSecond = (receivedBytes - lastSpeedBytes) / timeDiff;
+                    speedText.textContent = `${bytesToSize(bytesPerSecond)}/s`;
+                    if (contentLength > 0 && bytesPerSecond > 0) {
+                        const remainingTime = (contentLength - receivedBytes) / bytesPerSecond;
+                        remainingTimeText.textContent = `剩余 ${formatTime(remainingTime)}`;
+                    }
+                    lastSpeedTime = now;
+                    lastSpeedBytes = receivedBytes;
+                }
+                reader.read().then(processResult).catch(reject);
             }
-            reader.read().then(processResult);
+            reader.read().then(processResult).catch(reject);
         })
         .catch(e => {
-            progressContainer.remove();
-            updateIndicator();
-            updateDownloadsContainerVisibility();
             reject(e);
         });
 }
@@ -2644,10 +2649,46 @@ function createOrUpdateSelectAllCheckbox(parent) {
             color: '#FFA500',
             userSelect: 'none'
         });
+        const selectUndownloadedBtn = document.createElement('button');
+        selectUndownloadedBtn.type = 'button';
+        selectUndownloadedBtn.id = 'selectUndownloadedButton';
+        selectUndownloadedBtn.textContent = '选未下载';
+        selectUndownloadedBtn.title = '一键勾选所有未下载或有更新的可见课件';
+        selectUndownloadedBtn.addEventListener('click', handleSelectUndownloaded);
         checkboxContainer.appendChild(selectAllCheckbox);
         checkboxContainer.appendChild(selectAllLabel);
+        checkboxContainer.appendChild(selectUndownloadedBtn);
         parent.prepend(checkboxContainer);
         selectAllCheckbox.addEventListener('change', handleSelectAllChange);
+    }
+}
+function handleSelectUndownloaded() {
+    const rows = document.querySelectorAll('#download_list .file-item');
+    const gid = currentResourcesGroupId || getGroupIdFromUrl();
+    let selectedCount = 0;
+    let visibleCount = 0;
+    rows.forEach(row => {
+        const checkbox = row.querySelector('input[type="checkbox"]');
+        const link = row.querySelector('a.download-link');
+        if (!checkbox || !link) return;
+        if (checkbox.getAttribute('data-visible') !== 'true') return;
+        visibleCount++;
+        const resourceId = link.getAttribute('data-resource-id');
+        const updatedAt = link.getAttribute('data-updated-at') || '';
+        const status = xyGetDownloadStatus(gid, resourceId, updatedAt);
+        const shouldCheck = status !== 'downloaded';
+        checkbox.checked = shouldCheck;
+        if (shouldCheck) selectedCount++;
+    });
+    updateSelectAllCheckbox();
+    syncTreeWithDownloadList();
+    xyUpdateSelectionCounts();
+    if (visibleCount === 0) {
+        showNotification('当前没有可选择的课件', 'info');
+    } else if (selectedCount > 0) {
+        showNotification(`已勾选 ${selectedCount} 个未下载或已更新的课件`, 'info');
+    } else {
+        showNotification('当前显示的课件都已下载过啦 (≧▽≦)', 'info');
     }
 }
 function handleSelectAllChange() {
@@ -2656,10 +2697,10 @@ function handleSelectAllChange() {
     checkboxes.forEach(checkbox => {
         if (checkbox.getAttribute('data-visible') === 'true') {
             checkbox.checked = selectAllCheckbox.checked;
-            checkbox.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));
         }
     });
     syncTreeWithDownloadList();
+    xyUpdateSelectionCounts();
 }
 function applyCommonButtonStyle(button, gradientColors) {
     Object.assign(button.style, {
@@ -2736,32 +2777,34 @@ async function handleBulkDownload() {
             return {
                 quoteId: link.getAttribute('data-quote-id'),
                 name: link.getAttribute('data-origin-name'),
-                isVideo: link.getAttribute('data-video') === '1'
+                isVideo: link.getAttribute('data-video') === '1',
+                resourceId: link.getAttribute('data-resource-id'),
+                updatedAt: link.getAttribute('data-updated-at') || ''
             };
         });
-    if (totalDownloads === 0) {
-        totalDownloads = downloadQueue.length;
-        completedDownloads = 0;
-    } else {
-        totalDownloads += downloadQueue.length;
-    }
+    const startBulkDownload = () => {
+        if (totalDownloads === 0) {
+            totalDownloads = downloadQueue.length;
+            completedDownloads = 0;
+        } else {
+            totalDownloads += downloadQueue.length;
+        }
+        updateTotalProgress();
+        processDownloadQueue(downloadQueue);
+    };
     console.log(`队列中的文件数: ${downloadQueue.length}`);
     if (downloadQueue.length > 10) {
         showNotification(
             `已选择 ${downloadQueue.length} 个文件，下载可能造成网络或性能瓶颈。确认继续？`,
             'confirm',
-            async () => {
-                processDownloadQueue(downloadQueue);
-            },
+            startBulkDownload,
             () => {
                 showNotification('批量下载已取消', 'info');
                 console.log('用户取消了批量下载');
-                totalDownloads = 0;
-                completedDownloads = 0;
             }
         );
     } else {
-        processDownloadQueue(downloadQueue);
+        startBulkDownload();
     }
 }
 async function processDownloadQueue(downloadQueue) {
@@ -2778,6 +2821,7 @@ async function processDownloadQueue(downloadQueue) {
             }
             courseDownload(fileUrl, file.name).then(() => {
                 console.log(`完成下载: ${file.name}`);
+                xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt);
             }).catch(error => {
                 console.error(`下载失败: ${file.name}`, error);
             });
@@ -2899,6 +2943,7 @@ function applyFilters() {
         const allVisibleChecked = visibleCheckboxes.every(checkbox => checkbox.checked);
         selectAllCheckbox.checked = visibleCheckboxes.length > 0 && allVisibleChecked;
     }
+    xyUpdateSelectionCounts();
     var visibleItems = document.querySelectorAll("#download_list .file-item[style*='display: flex']");
     var download_list = document.getElementById("download_list");
     var noResultsMessage = download_list.querySelector('.xy-no-results');
@@ -4179,7 +4224,7 @@ function updateParentCheckboxes(checkbox) {
 function updateSelectAllCheckbox() {
     const selectAllCheckbox = document.getElementById('selectAllCheckbox');
     if (selectAllCheckbox) {
-        const allCheckboxes = document.querySelectorAll("#download_list .file-item input[type='checkbox']");
+        const allCheckboxes = document.querySelectorAll("#download_list .file-item input[type='checkbox'][data-visible='true']");
         let allChecked = true;
         for (let checkbox of allCheckboxes) {
             if (!checkbox.checked) {
@@ -4189,6 +4234,7 @@ function updateSelectAllCheckbox() {
         }
         selectAllCheckbox.checked = allCheckboxes.length > 0 && allChecked;
     }
+    xyUpdateSelectionCounts();
 }
 function syncTreeWithDownloadList() {
     const treeCheckboxes = document.querySelectorAll('#treeContainer .tree-checkbox');
@@ -4207,6 +4253,7 @@ function syncTreeWithDownloadList() {
     const folderCheckboxes = Array.from(document.querySelectorAll('#treeContainer .folder-checkbox')).reverse();
     folderCheckboxes.forEach(updateFolderState);
     updateTreeSelectionSummary();
+    xyUpdateSelectionCounts();
 }
 function updateTreeCheckbox(downloadCheckbox) {
     let path = downloadCheckbox.parentElement.querySelector('a').getAttribute('data-path');
@@ -4518,6 +4565,7 @@ function showDownloadHistory() {
         return;
     }
     historyPopup = document.createElement('div');
+    historyPopup.id = 'xy-history-popup';
     Object.assign(historyPopup.style, {
         position: 'fixed',
         top: '50%',
@@ -6017,7 +6065,7 @@ function initializeControlPanel() {
             const quoteId = link.getAttribute('data-quote-id');
             const filename = link.getAttribute('data-origin-name');
             if (!quoteId || !filename) return acc;
-            acc.push({ quoteId, filename });
+            acc.push({ quoteId, filename, isVideo: link.getAttribute('data-video') === '1' });
             return acc;
         }, []);
         if (selectedFiles.length === 0) {
@@ -6028,7 +6076,7 @@ function initializeControlPanel() {
         try {
             const filesWithUrls = await Promise.all(
                 selectedFiles.map(async file => {
-                    const url = await window.getDownloadUrl(file.quoteId);
+                    const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
                 })
             );
@@ -6066,7 +6114,7 @@ function initializeControlPanel() {
             if (!link) return acc;
             const quoteId = link.getAttribute('data-quote-id');
             if (!quoteId) return acc;
-            acc.push(quoteId);
+            acc.push({ quoteId, isVideo: link.getAttribute('data-video') === '1' });
             return acc;
         }, []);
         if (selectedFiles.length === 0) {
@@ -6076,7 +6124,7 @@ function initializeControlPanel() {
         showNotification('正在获取下载链接...', 'info');
         try {
             const urls = await Promise.all(
-                selectedFiles.map(quoteId => window.getDownloadUrl(quoteId))
+                selectedFiles.map(file => window.getDownloadUrl(file.quoteId, { video: file.isVideo }))
             );
             let txtContent = urls.join('\r\n');
             console.log('TXT 内容长度:', txtContent.length);
@@ -6111,6 +6159,7 @@ function initializeControlPanel() {
             acc.push({
                 quoteId: link.getAttribute('data-quote-id'),
                 filename: link.getAttribute('data-origin-name'),
+                isVideo: link.getAttribute('data-video') === '1',
                 course: courseName,
                 createdAt: link.getAttribute('data-created-at'),
                 updatedAt: link.getAttribute('data-updated-at'),
@@ -6128,7 +6177,7 @@ function initializeControlPanel() {
         try {
             const filesWithUrls = await Promise.all(
                 selectedFiles.map(async file => {
-                    const url = await window.getDownloadUrl(file.quoteId);
+                    const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
                 })
             );
@@ -6165,6 +6214,7 @@ function initializeControlPanel() {
             acc.push({
                 quoteId: link.getAttribute('data-quote-id'),
                 filename: link.getAttribute('data-origin-name'),
+                isVideo: link.getAttribute('data-video') === '1',
                 course: courseName,
                 createdAt: link.getAttribute('data-created-at'),
                 updatedAt: link.getAttribute('data-updated-at'),
@@ -6182,7 +6232,7 @@ function initializeControlPanel() {
         try {
             const filesWithUrls = await Promise.all(
                 selectedFiles.map(async file => {
-                    const url = await window.getDownloadUrl(file.quoteId);
+                    const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
                 })
             );
@@ -6214,6 +6264,89 @@ function initializeControlPanel() {
             showNotification('导出失败,请重试', 'error');
         }
     }
+    function sanitizeZipSegment(name, fallback = '未命名') {
+        const cleaned = String(name || '')
+            .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+            .replace(/\s+/g, ' ')
+            .replace(/^\.+|\.+$/g, '')
+            .trim();
+        return cleaned || fallback;
+    }
+    function dedupeZipPath(rawPath, usedPaths) {
+        const key = rawPath.toLowerCase();
+        if (!usedPaths.has(key)) {
+            usedPaths.add(key);
+            return rawPath;
+        }
+        const slashIdx = rawPath.lastIndexOf('/');
+        const dir = slashIdx >= 0 ? rawPath.slice(0, slashIdx + 1) : '';
+        const base = slashIdx >= 0 ? rawPath.slice(slashIdx + 1) : rawPath;
+        const dotIdx = base.lastIndexOf('.');
+        const stem = dotIdx > 0 ? base.slice(0, dotIdx) : base;
+        const ext = dotIdx > 0 ? base.slice(dotIdx) : '';
+        let n = 1;
+        while (true) {
+            const candidate = `${dir}${stem} (${n})${ext}`;
+            if (!usedPaths.has(candidate.toLowerCase())) {
+                usedPaths.add(candidate.toLowerCase());
+                return candidate;
+            }
+            n++;
+        }
+    }
+    async function runWithConcurrency(items, limit, worker) {
+        const results = new Array(items.length);
+        let cursor = 0;
+        const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+            while (true) {
+                const idx = cursor++;
+                if (idx >= items.length) break;
+                results[idx] = await worker(items[idx], idx);
+            }
+        });
+        await Promise.all(runners);
+        return results;
+    }
+    async function buildZipFolderNameMap(selectedFiles) {
+        const folderNames = {};
+        (course_resources || []).forEach(resource => {
+            if (Number(resource.type) === 1) {
+                const id = String(resource.id);
+                const rawName = String(resource.name || '').trim();
+                folderNames[id] = rawName && !/^\d+$/.test(rawName) ? rawName : treeFolderFallbackName(id);
+            }
+        });
+        const missingIds = new Set();
+        selectedFiles.forEach(file => {
+            const rawIds = String(file.path || '').split('/').filter(id => id && id !== '0' && id !== 'null');
+            const folderIds = rawIds.length > 1
+                ? rawIds.slice(0, -1)
+                : (file.parentId && file.parentId !== '0' && file.parentId !== 'null' ? [String(file.parentId)] : []);
+            file.folderIds = folderIds;
+            folderIds.forEach(id => {
+                if (!folderNames[id]) {
+                    if (typeof hpFolderNameCache !== 'undefined' && hpFolderNameCache.has(id)) {
+                        folderNames[id] = hpFolderNameCache.get(id);
+                    } else {
+                        missingIds.add(id);
+                    }
+                }
+            });
+        });
+        if (missingIds.size > 0 && typeof hpResolveFolderNames === 'function') {
+            try {
+                await hpResolveFolderNames([...missingIds]);
+                missingIds.forEach(id => {
+                    if (typeof hpFolderNameCache !== 'undefined' && hpFolderNameCache.has(id)) {
+                        folderNames[id] = hpFolderNameCache.get(id);
+                    }
+                });
+            } catch (e) {
+                console.warn('解析 ZIP 目录名称失败:', e);
+            }
+        }
+        return folderNames;
+    }
     async function exportToZip() {
         const progressIndicator = createZipProgressIndicator();
         if (!progressIndicator) {
@@ -6230,7 +6363,15 @@ function initializeControlPanel() {
             const quoteId = link.getAttribute('data-quote-id');
             const filename = link.getAttribute('data-origin-name');
             if (!quoteId || !filename) return acc;
-            acc.push({ quoteId, filename });
+            acc.push({
+                quoteId,
+                filename,
+                isVideo: link.getAttribute('data-video') === '1',
+                resourceId: link.getAttribute('data-resource-id'),
+                updatedAt: link.getAttribute('data-updated-at') || '',
+                path: link.getAttribute('data-path') || '',
+                parentId: link.getAttribute('data-parent-id') || ''
+            });
             return acc;
         }, []);
         if (selectedFiles.length === 0) {
@@ -6238,56 +6379,92 @@ function initializeControlPanel() {
             setTimeout(hide, 3000);
             return;
         }
+        const preserveFoldersCheckbox = document.getElementById('xyZipPreserveFolders');
+        const preserveFolders = preserveFoldersCheckbox
+            ? preserveFoldersCheckbox.checked
+            : localStorage.getItem('xyZipPreserveFolders') !== 'false';
         const proceedWithZip = async () => {
             const zip = new window.JSZip();
             const totalFiles = selectedFiles.length;
+            let resolvedCount = 0;
             let processedFiles = 0;
-            updateProgress("正在获取下载链接...", 5);
+            const streamLines = [];
+            const failedFiles = [];
+            const succeededFiles = [];
+            const usedPaths = new Set();
+            updateProgress("正在解析目录与下载链接...", 5);
             try {
-                const filesWithUrls = await Promise.all(
-                    selectedFiles.map(async file => {
-                        const url = await window.getDownloadUrl(file.quoteId);
-                        return { ...file, url };
-                    })
-                );
-                updateProgress("正在准备ZIP文件...", 20);
-                const streamLines = [];
-                const addFilePromises = filesWithUrls.map(file => {
-                    if (isStreamUrl(file.url)) {
-                        streamLines.push(`${file.filename}\t${file.url}`);
-                        processedFiles++;
-                        const progress = 20 + (processedFiles / totalFiles) * 60;
-                        updateProgress(`正在添加文件 (${processedFiles}/${totalFiles})...`, progress);
-                        return Promise.resolve();
+                const folderNames = preserveFolders ? await buildZipFolderNameMap(selectedFiles) : {};
+                await runWithConcurrency(selectedFiles, 4, async file => {
+                    try {
+                        file.url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
+                    } catch (err) {
+                        console.error(`获取下载链接失败: ${file.filename}`, err);
+                        file.urlError = err?.message || '获取下载链接失败';
+                    } finally {
+                        resolvedCount++;
+                        updateProgress(`正在获取下载链接 (${resolvedCount}/${totalFiles})...`, 5 + (resolvedCount / totalFiles) * 15);
                     }
-                    return fetch(file.url)
-                        .then(response => response.blob())
-                        .then(blob => {
-                            zip.file(file.filename, blob);
-                            processedFiles++;
-                            const progress = 20 + (processedFiles / totalFiles) * 60;
-                            updateProgress(`正在添加文件 (${processedFiles}/${totalFiles})...`, progress);
-                        })
-                        .catch(error => {
-                            console.error(`获取文件失败: ${file.filename}`, error);
-                            throw error;
-                        });
                 });
-                const courseName = await getCourseName();
-                await Promise.all(addFilePromises);
+                updateProgress("正在下载并打包文件...", 20);
+                await runWithConcurrency(selectedFiles, 4, async file => {
+                    const folderPrefix = preserveFolders && Array.isArray(file.folderIds) && file.folderIds.length > 0
+                        ? file.folderIds.map(id => sanitizeZipSegment(folderNames[id] || treeFolderFallbackName(id), '文件夹')).join('/') + '/'
+                        : '';
+                    if (!file.url) {
+                        failedFiles.push({ name: `${folderPrefix}${file.filename}`, reason: file.urlError || '无有效链接' });
+                    } else if (isStreamUrl(file.url)) {
+                        streamLines.push(`${folderPrefix}${file.filename}\t${file.url}`);
+                    } else {
+                        try {
+                            const response = await fetch(file.url);
+                            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                            const blob = await response.blob();
+                            const safeName = sanitizeZipSegment(ensureFileName(file.filename, file.url, file.isVideo), '未命名文件');
+                            const zipPath = dedupeZipPath(`${folderPrefix}${safeName}`, usedPaths);
+                            zip.file(zipPath, blob);
+                            succeededFiles.push(file);
+                        } catch (error) {
+                            console.error(`获取文件失败: ${file.filename}`, error);
+                            failedFiles.push({ name: `${folderPrefix}${file.filename}`, reason: error?.message || '下载失败' });
+                        }
+                    }
+                    processedFiles++;
+                    const progress = 20 + (processedFiles / totalFiles) * 60;
+                    updateProgress(`正在添加文件 (${processedFiles}/${totalFiles})...`, progress);
+                });
+                if (succeededFiles.length === 0 && streamLines.length === 0) {
+                    throw new Error('所有选中文件均获取失败');
+                }
                 if (streamLines.length > 0) {
                     zip.file('流媒体链接.txt', `名称\tM3U8 地址\n${streamLines.join('\n')}\n`);
                 }
-                updateProgress("正在生成ZIP文件...", 80);
+                if (failedFiles.length > 0) {
+                    const failReport = failedFiles.map(item => `${item.name}\t${item.reason}`).join('\n');
+                    zip.file('下载失败清单.txt', `文件名\t失败原因\n${failReport}\n`);
+                }
+                const courseName = await getCourseName();
+                updateProgress("正在生成ZIP文件...", 82);
                 const content = await zip.generateAsync({ type: "blob" });
-                updateProgress("ZIP文件已生成，准备下载...", 90);
+                updateProgress("ZIP文件已生成，准备下载...", 95);
+                const blobUrl = URL.createObjectURL(content);
                 const downloadLink = document.createElement('a');
-                downloadLink.href = URL.createObjectURL(content);
-                downloadLink.download = `${courseName}_课件包.zip`;
+                downloadLink.href = blobUrl;
+                downloadLink.download = `${sanitizeZipSegment(courseName, '小雅课程')}_课件包.zip`;
                 document.body.appendChild(downloadLink);
                 downloadLink.click();
                 document.body.removeChild(downloadLink);
-                updateProgress("ZIP文件下载已开始", 100);
+                setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+                const gid = currentResourcesGroupId || getGroupIdFromUrl();
+                succeededFiles.forEach(file => {
+                    xyMarkResourceDownloaded(gid, file.resourceId, file.updatedAt);
+                });
+                if (failedFiles.length > 0) {
+                    updateProgress(`ZIP已生成（成功 ${succeededFiles.length} 个，失败 ${failedFiles.length} 个）`, 100);
+                    showNotification(`ZIP 打包完成：成功 ${succeededFiles.length} 个，失败 ${failedFiles.length} 个（已附下载失败清单.txt）`, 'warning');
+                } else {
+                    updateProgress("ZIP文件下载已开始", 100);
+                }
                 setTimeout(hide, 3000);
             } catch (error) {
                 updateProgress("创建ZIP文件时发生错误，请查看控制台获取详细信息。", 0);
@@ -6761,7 +6938,21 @@ function initializeControlPanel() {
     }
     messageContainer.appendChild(messageButtonContainer);
     downloadContainer.appendChild(downloadButtonContainer);
+    const zipFolderOption = document.createElement('label');
+    zipFolderOption.className = 'xy-check xy-zip-folder-opt';
+    const zipFolderCheckbox = document.createElement('input');
+    zipFolderCheckbox.type = 'checkbox';
+    zipFolderCheckbox.id = 'xyZipPreserveFolders';
+    zipFolderCheckbox.checked = localStorage.getItem('xyZipPreserveFolders') !== 'false';
+    zipFolderCheckbox.addEventListener('change', () => {
+        localStorage.setItem('xyZipPreserveFolders', zipFolderCheckbox.checked ? 'true' : 'false');
+    });
+    const zipFolderText = document.createElement('span');
+    zipFolderText.textContent = 'ZIP 导出时保留课程章节目录结构';
+    zipFolderOption.appendChild(zipFolderCheckbox);
+    zipFolderOption.appendChild(zipFolderText);
     exportContainer.appendChild(exportButtonContainer);
+    exportContainer.appendChild(zipFolderOption);
     exportContainer.appendChild(TextContainer);
     displayContainer.appendChild(checkboxesContainer);
     updateContainer.appendChild(Beautifulupdater);
@@ -8292,6 +8483,8 @@ function hpBuildListRow(item) {
     checkbox.addEventListener('change', function () {
         updateTreeCheckbox(this);
         syncTreeWithDownloadList();
+        updateSelectAllCheckbox();
+        xyUpdateSelectionCounts();
     });
     const iconInfo = getFileIconInfo(name, video);
     const icon = document.createElement('span');
@@ -8318,6 +8511,9 @@ function hpBuildListRow(item) {
         videoBadge.innerHTML = `${xyIcon('film')}<span>视频</span>`;
         nameRow.appendChild(videoBadge);
     }
+    const dlStatus = xyGetDownloadStatus(currentResourcesGroupId || getGroupIdFromUrl(), item.id, item.updated_at);
+    row.setAttribute('data-dl-status', dlStatus);
+    xyRenderDownloadBadge(nameRow, dlStatus);
     const details = document.createElement('div');
     details.className = 'file-details';
     if (created && updated && created !== updated) {
@@ -8392,7 +8588,9 @@ function hpBuildListRow(item) {
                 completedDownloads++;
                 updateTotalProgress();
             } else {
-                courseDownload(url, name);
+                courseDownload(url, name).then(() => {
+                    xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), item.id, item.updated_at);
+                }).catch(() => { });
             }
         } catch (error) {
             console.warn('[隐藏资源] 下载失败:', name, error);
@@ -9183,6 +9381,16 @@ function xyInjectWorkspaceStyles() {
             height: 54px;
             background: linear-gradient(135deg, #f7b23b, #e8890c);
             box-shadow: 0 8px 22px rgba(180, 110, 10, .28), 0 2px 6px rgba(0, 0, 0, .12);
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+            transition: left .24s cubic-bezier(.22, 1, .36, 1), top .24s cubic-bezier(.22, 1, .36, 1), transform .2s ease, box-shadow .2s ease, opacity .2s ease;
+        }
+        #xy-fab.xy-fab-dragging {
+            transition: none !important;
+            cursor: grabbing;
+            transform: scale(1.06);
+            box-shadow: 0 14px 32px rgba(180, 110, 10, .42), 0 4px 10px rgba(0, 0, 0, .16);
         }
         #xy-app.xy-open #xy-fab {
             opacity: 0;
@@ -9207,6 +9415,23 @@ function xyInjectWorkspaceStyles() {
         }
         #xy-drawer.xy-no-transition {
             transition: none !important;
+        }
+        .xy-sheet-handle {
+            display: none;
+            align-items: center;
+            justify-content: center;
+            padding: 8px 0 2px;
+            background: #fffaf1;
+            flex-shrink: 0;
+            touch-action: none;
+            cursor: grab;
+        }
+        .xy-sheet-handle::before {
+            content: '';
+            width: 36px;
+            height: 4px;
+            border-radius: 999px;
+            background: #dfd0b8;
         }
         .xy-head {
             padding: 16px 18px;
@@ -9276,7 +9501,7 @@ function xyInjectWorkspaceStyles() {
             background: #e8890c;
         }
         .xy-body {
-            min-height: 770px;
+            min-height: 0;
             padding: 14px 16px 18px;
             background: #faf6ee;
             scrollbar-gutter: stable;
@@ -9431,13 +9656,14 @@ function xyInjectWorkspaceStyles() {
             padding: 0 !important;
             margin: 0 !important;
             gap: 6px;
+            flex-wrap: nowrap;
         }
         #xy-files-toolbar .custom-checkbox {
             width: 19px !important;
             height: 19px !important;
             border-width: 2px !important;
             border-color: #e2c28e !important;
-            margin: 0 6px 0 0 !important;
+            margin: 0 2px 0 0 !important;
         }
         #xy-files-toolbar .custom-checkbox::before {
             width: 11px;
@@ -9448,6 +9674,7 @@ function xyInjectWorkspaceStyles() {
             color: #6b5533 !important;
             font-size: 12.5px !important;
             font-weight: 600 !important;
+            white-space: nowrap !important;
         }
         #xy-files-toolbar #bulkDownloadButton,
         #xy-files-toolbar #treeViewButton,
@@ -9706,6 +9933,84 @@ function xyInjectWorkspaceStyles() {
         #download_list .file-item .file-video-badge .xy-icon {
             font-size: 9px;
         }
+        #download_list .file-item .file-downloaded-badge {
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 1px 6px;
+            border: 1px solid #c6e2cf;
+            border-radius: 999px;
+            background: #eef8f1;
+            color: #2f7d4b;
+            font-size: 9.5px;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        #download_list .file-item .file-downloaded-badge .xy-icon {
+            font-size: 9px;
+        }
+        #download_list .file-item .file-updated-badge {
+            flex-shrink: 0;
+            display: inline-flex;
+            align-items: center;
+            gap: 3px;
+            padding: 1px 6px;
+            border: 1px solid #f2c3b5;
+            border-radius: 999px;
+            background: #fff3ef;
+            color: #c44d2d;
+            font-size: 9.5px;
+            font-weight: 700;
+            line-height: 1.5;
+        }
+        #download_list .file-item .file-updated-badge .xy-icon {
+            font-size: 9px;
+        }
+        #xy-files-toolbar #selectUndownloadedButton {
+            height: 26px;
+            margin-left: 4px;
+            padding: 0 8px;
+            border: 1px solid #e6d7bd;
+            border-radius: 7px;
+            background: #fffaf0;
+            color: #9a6612;
+            font-size: 11px;
+            font-weight: 600;
+            white-space: nowrap;
+            cursor: pointer;
+            transition: background-color .16s ease, border-color .16s ease, color .16s ease;
+        }
+        #xy-files-toolbar #selectUndownloadedButton:hover {
+            background: #fff1d6;
+            border-color: #dfbe89;
+            color: #7c4d00;
+        }
+        #retryAllFailedBtn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            height: 28px;
+            padding: 0 10px;
+            border: 1px solid #f0c2b8;
+            border-radius: 7px;
+            background: #fff;
+            color: #c0523c;
+            font-size: 11.5px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background-color .16s ease, border-color .16s ease;
+        }
+        #retryAllFailedBtn:hover {
+            background: #ffece8;
+            border-color: #e6a89c;
+        }
+        #xy-export-host .xy-zip-folder-opt {
+            display: inline-flex;
+            margin-top: 9px;
+            color: #7a6448;
+            font-size: 12px;
+        }
         #download_list .file-item .file-details {
             margin-top: 1px !important;
             color: #9a8972 !important;
@@ -9864,15 +10169,15 @@ function xyInjectWorkspaceStyles() {
             font-size: 13px !important;
         }
         #xy-progress-host #totalProgressText {
-            color: #5b462e !important;
+            color: #5b462e;
             font-size: 12px !important;
         }
         #xy-progress-host #totalProgressBar {
-            height: 8px !important;
+            height: 7px !important;
             background: #eadfcc !important;
         }
         #xy-progress-host #totalProgressBar > div {
-            background: #e8890c !important;
+            background-color: #e8890c;
         }
         #xy-download-host [data-category="download"] > div {
             display: flex !important;
@@ -10272,39 +10577,257 @@ function xyInjectWorkspaceStyles() {
             font-weight: 600 !important;
         }
         @media (max-width: 720px) {
+            #xy-backdrop {
+                background: rgba(48, 36, 20, .28);
+                backdrop-filter: blur(2px);
+                -webkit-backdrop-filter: blur(2px);
+            }
+            #xy-fab {
+                right: 16px;
+                bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+                width: 48px;
+                height: 48px;
+            }
+            #xy-fab .xy-fab-glyph {
+                font-size: 22px;
+            }
             #xy-drawer {
-                right: 0;
-                bottom: 0;
-                width: 100% !important;
-                height: 100% !important;
-                border: none;
-                border-radius: 0;
+                left: 10px;
+                right: 10px;
+                bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+                width: auto !important;
+                max-width: 540px;
+                margin: 0 auto;
+                height: auto;
+                max-height: 82vh;
+                max-height: min(82dvh, calc(100vh - 28px));
+                border: 1px solid #e9ddc9;
+                border-radius: 20px;
+                box-shadow: 0 20px 50px rgba(90, 60, 20, .24), 0 4px 16px rgba(0, 0, 0, .08);
+                transform: translateY(24px) scale(.97);
+            }
+            .xy-sheet-handle {
+                display: flex;
             }
             .xy-head {
-                padding: 12px 14px;
+                padding: 8px 14px 10px;
+                gap: 10px;
+            }
+            .xy-logo {
+                width: 34px;
+                height: 34px;
+                border-radius: 10px;
+                font-size: 18px;
+            }
+            .xy-title {
+                font-size: 15px;
+            }
+            .xy-sub {
+                font-size: 11px;
             }
             .xy-tabs {
-                margin: 10px 12px 0;
+                margin: 8px 12px 0;
+                padding: 3px;
+                border-radius: 10px;
+            }
+            .xy-tab {
+                padding: 7px 6px;
+                font-size: 12px;
+                white-space: nowrap;
             }
             .xy-body {
+                min-height: 0 !important;
+                padding: 10px 12px 14px;
+                scrollbar-gutter: auto;
+                -webkit-overflow-scrolling: touch;
+                overscroll-behavior: contain;
+            }
+            .xy-pane {
+                gap: 10px;
+            }
+            .xy-card {
                 padding: 12px;
+                border-radius: 12px;
             }
-            #xy-files-list-host #searchAndFilterContainer {
-                grid-template-columns: 1fr 1fr;
+            .xy-card-head {
+                flex-wrap: wrap;
+                gap: 4px 8px;
+                margin-bottom: 8px;
             }
-            #xy-files-list-host #searchInput {
-                grid-column: 1 / -1;
+            .xy-card-head h3 {
+                font-size: 13px;
+            }
+            #xy-files-quick-section {
+                width: 100%;
+                display: flex;
+            }
+            #xy-files-quick-host {
+                width: 100%;
+            }
+            #xy-files-quick-host #downloadInterface a {
+                width: 100% !important;
             }
             #xy-files-toolbar {
-                gap: 6px;
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 8px;
+                align-items: center;
+                margin-bottom: 10px;
+            }
+            #xy-files-toolbar:empty {
+                display: block;
+            }
+            #xy-files-toolbar > div {
+                grid-column: 1 / 2;
+                justify-self: start;
             }
             #xy-files-toolbar #bulkDownloadButton {
+                grid-column: 2 / 3;
+                width: 100%;
                 margin-left: 0 !important;
+                padding: 0 10px !important;
             }
-            #xy-files-toolbar #bulkDownloadButton,
             #xy-files-toolbar #treeViewButton,
             #xy-files-toolbar #hiddenProbeButton {
-                padding: 0 12px !important;
+                width: 100%;
+                padding: 0 10px !important;
+            }
+            #xy-files-list-host {
+                padding-right: 0;
+            }
+            #xy-files-list-host #searchAndFilterContainer {
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 8px !important;
+            }
+            #xy-files-list-host .search-input-wrap {
+                grid-column: 1 / -1;
+            }
+            #xy-files-list-host #searchInput {
+                font-size: 13px !important;
+            }
+            #xy-files-list-host .select-selected {
+                white-space: nowrap;
+                overflow: hidden;
+                text-overflow: ellipsis;
+                padding: 0 24px 0 10px !important;
+            }
+            #download_list .file-item {
+                padding: 8px 4px !important;
+            }
+            #download_list .file-item .custom-checkbox {
+                width: 18px !important;
+                height: 18px !important;
+                margin-right: 8px !important;
+            }
+            #download_list .file-item .file-icon {
+                width: 26px;
+                height: 26px;
+                margin-right: 8px;
+                border-radius: 7px;
+            }
+            #download_list .file-item .file-icon .xy-icon {
+                font-size: 14px;
+            }
+            #download_list .file-item .file-name {
+                font-size: 12.5px !important;
+            }
+            #download_list .file-item .file-details {
+                font-size: 10.5px !important;
+            }
+            #download_list .file-item .download-link,
+            #download_list .file-item .preview-link {
+                width: 28px !important;
+                height: 28px !important;
+                margin-left: 5px !important;
+            }
+            #download_list .file-item .download-link .xy-icon,
+            #download_list .file-item .preview-link .xy-icon {
+                font-size: 13.5px;
+            }
+            #xy-export-host [data-category="export"] > div:first-child {
+                gap: 8px !important;
+            }
+            #xy-export-host #exportButton {
+                white-space: nowrap;
+                flex-shrink: 0;
+                padding: 0 14px !important;
+            }
+            #xy-progress-host #downloadsContainer {
+                padding: 12px !important;
+            }
+            #xy-filter-host .filter-editor > div > span {
+                min-width: 44px !important;
+                margin-right: 4px !important;
+            }
+            #xy-filter-host .filter-editor input {
+                min-width: 0;
+            }
+            #xy-filter-host .buttons-container {
+                gap: 8px;
+                margin-top: 12px !important;
+            }
+            #xy-filter-host .buttons-container button {
+                flex: 1;
+            }
+            #xy-user-host #userSearchInput {
+                min-width: 0;
+                font-size: 13px !important;
+            }
+            #treeContentWrapper {
+                max-height: 42vh;
+                max-height: min(44dvh, 360px);
+            }
+            .xiaoya-preview-modal {
+                width: calc(100vw - 20px) !important;
+                height: min(82dvh, calc(100vh - 32px)) !important;
+                border-radius: 16px !important;
+            }
+            .xiaoya-preview-content {
+                padding: 10px !important;
+            }
+            #xy-history-popup {
+                width: calc(100vw - 24px) !important;
+                max-height: 78vh !important;
+                max-height: 78dvh !important;
+                padding: 18px 14px !important;
+                border-radius: 16px !important;
+            }
+            #allTipsContainer {
+                width: calc(100vw - 24px) !important;
+                max-height: 76vh !important;
+                max-height: 76dvh !important;
+                padding: 0 14px 16px !important;
+                border-radius: 16px !important;
+            }
+            .custom-notification {
+                top: 12px !important;
+                right: 12px !important;
+                left: 12px !important;
+                max-width: none !important;
+                padding: 10px 14px !important;
+                border-radius: 14px !important;
+            }
+        }
+        @media (max-width: 420px) {
+            #xy-drawer {
+                left: 8px;
+                right: 8px;
+                bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+                border-radius: 18px;
+            }
+            .xy-body {
+                padding: 8px 10px 12px;
+            }
+            .xy-card {
+                padding: 10px;
+            }
+            #download_list .file-item .file-icon {
+                width: 24px;
+                height: 24px;
+                margin-right: 6px;
+            }
+            #download_list .file-item .file-icon .xy-icon {
+                font-size: 13px;
             }
         }
     `;
@@ -10435,28 +10958,34 @@ function xyDrawerTargetHeight() {
     const drawer = xyEl('xy-drawer');
     const body = drawer?.querySelector('.xy-body');
     if (!drawer || !body) return 0;
+    const handle = drawer.querySelector('.xy-sheet-handle');
     const header = drawer.querySelector('.xy-head');
     const tabs = drawer.querySelector('.xy-tabs');
+    const drawerStyle = getComputedStyle(drawer);
+    const drawerBorder = (parseFloat(drawerStyle.borderTopWidth) || 0) + (parseFloat(drawerStyle.borderBottomWidth) || 0);
     const tabsStyle = tabs ? getComputedStyle(tabs) : null;
     const tabsSpacing = tabsStyle
         ? (parseFloat(tabsStyle.marginTop) || 0) + (parseFloat(tabsStyle.marginBottom) || 0)
         : 0;
-    const chrome = (header?.offsetHeight || 0) + (tabs?.offsetHeight || 0) + tabsSpacing;
+    const chrome = (handle?.offsetHeight || 0) + (header?.offsetHeight || 0) + (tabs?.offsetHeight || 0) + tabsSpacing + drawerBorder;
     const activePane = Array.from(body.children).find(child =>
         child.classList && child.classList.contains('xy-pane') && !child.hidden
     );
     const bodyStyle = getComputedStyle(body);
     const bodyPadding = (parseFloat(bodyStyle.paddingTop) || 0) + (parseFloat(bodyStyle.paddingBottom) || 0);
     const content = activePane ? activePane.scrollHeight + bodyPadding : body.scrollHeight;
-    const max = Math.max(220, window.innerHeight - 44);
-    const min = Math.min(190, max);
+    const isMobile = window.matchMedia('(max-width: 720px)').matches;
+    const viewportHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+    const max = isMobile
+        ? Math.max(260, Math.min(Math.round(viewportHeight * 0.8), viewportHeight - 28))
+        : Math.max(220, window.innerHeight - 44);
+    const min = Math.min(isMobile ? 210 : 190, max);
     return Math.round(Math.min(Math.max(content + chrome, min), max));
 }
 function xyFitDrawer(immediate) {
     const app = xyEl('xy-app');
     const drawer = xyEl('xy-drawer');
     if (!app || !drawer || !app.classList.contains('xy-open')) return;
-    if (window.matchMedia('(max-width: 720px)').matches) return;
     const target = xyDrawerTargetHeight();
     if (!target) return;
     if (immediate) {
@@ -10598,6 +11127,7 @@ function adoptLegacyPanels() {
         }, { once: true });
     }
     xyScheduleBadge();
+    xyUpdateSelectionCounts();
     xyScheduleDrawerFit();
 }
 function initWorkspace() {
@@ -10607,11 +11137,12 @@ function initWorkspace() {
     app.id = 'xy-app';
     app.innerHTML = `
         <div id="xy-backdrop" aria-hidden="true"></div>
-        <button id="xy-fab" type="button" title="打开小雅工作台（Alt+X）" aria-label="打开小雅工作台">
+        <button id="xy-fab" type="button" title="打开小雅工作台（Alt+X），按住可拖动位置" aria-label="打开小雅工作台">
             <span class="xy-fab-glyph">${xyIcon('cat')}</span>
             <span class="xy-fab-badge" id="xy-fab-badge" hidden>0</span>
         </button>
         <aside id="xy-drawer" role="dialog" aria-label="小雅工作台" aria-hidden="true">
+            <div class="xy-sheet-handle" aria-hidden="true"></div>
             <header class="xy-head">
                 <div class="xy-logo">${xyIcon('cat')}</div>
                 <div class="xy-head-text">
@@ -10732,11 +11263,156 @@ function initWorkspace() {
     `;
     document.body.appendChild(app);
     const fab = xyEl('xy-fab');
-    if (fab) fab.addEventListener('click', () => xyToggleWorkspace('files'));
+    let xyApplySavedFabPos = null;
+    if (fab) {
+        const FAB_POS_KEY = 'xy_fab_pos_v1';
+        let suppressClickUntil = 0;
+        const getFabBounds = () => {
+            const isMobile = window.matchMedia('(max-width: 720px)').matches;
+            const margin = isMobile ? 16 : 22;
+            const size = fab.offsetWidth || (isMobile ? 48 : 54);
+            const vw = window.innerWidth;
+            const vh = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+            const minTop = 12;
+            const maxTop = Math.max(minTop, vh - size - (isMobile ? 18 : 22));
+            return { margin, size, vw, vh, minTop, maxTop };
+        };
+        const applyFabPosition = (pos, animate = false) => {
+            if (!pos || (pos.side !== 'left' && pos.side !== 'right')) return;
+            const { margin, size, vw, minTop, maxTop } = getFabBounds();
+            const ratio = Math.min(1, Math.max(0, Number(pos.topRatio) || 0.85));
+            const left = pos.side === 'left' ? margin : Math.max(margin, vw - size - margin);
+            const top = Math.round(minTop + ratio * (maxTop - minTop));
+            if (!animate) fab.classList.add('xy-fab-dragging');
+            fab.style.right = 'auto';
+            fab.style.bottom = 'auto';
+            fab.style.left = `${left}px`;
+            fab.style.top = `${top}px`;
+            if (!animate) {
+                void fab.offsetWidth;
+                fab.classList.remove('xy-fab-dragging');
+            }
+        };
+        const loadSavedFabPos = () => {
+            try {
+                const raw = localStorage.getItem(FAB_POS_KEY);
+                return raw ? JSON.parse(raw) : null;
+            } catch {
+                return null;
+            }
+        };
+        xyApplySavedFabPos = () => {
+            const saved = loadSavedFabPos();
+            if (saved) applyFabPosition(saved, false);
+        };
+        xyApplySavedFabPos();
+        let dragPointerId = null;
+        let dragStartX = 0;
+        let dragStartY = 0;
+        let originLeft = 0;
+        let originTop = 0;
+        let isDraggingFab = false;
+        fab.addEventListener('pointerdown', event => {
+            if (event.button !== 0 && event.pointerType === 'mouse') return;
+            const rect = fab.getBoundingClientRect();
+            dragPointerId = event.pointerId;
+            dragStartX = event.clientX;
+            dragStartY = event.clientY;
+            originLeft = rect.left;
+            originTop = rect.top;
+            isDraggingFab = false;
+            try { fab.setPointerCapture(event.pointerId); } catch { }
+        });
+        fab.addEventListener('pointermove', event => {
+            if (dragPointerId !== event.pointerId) return;
+            const dx = event.clientX - dragStartX;
+            const dy = event.clientY - dragStartY;
+            if (!isDraggingFab && Math.hypot(dx, dy) > 6) {
+                isDraggingFab = true;
+                fab.classList.add('xy-fab-dragging');
+                fab.style.right = 'auto';
+                fab.style.bottom = 'auto';
+            }
+            if (!isDraggingFab) return;
+            const { size, vw, minTop, maxTop } = getFabBounds();
+            const nextLeft = Math.min(Math.max(originLeft + dx, 8), Math.max(8, vw - size - 8));
+            const nextTop = Math.min(Math.max(originTop + dy, minTop), maxTop);
+            fab.style.left = `${Math.round(nextLeft)}px`;
+            fab.style.top = `${Math.round(nextTop)}px`;
+        });
+        const finishFabDrag = event => {
+            if (dragPointerId !== event.pointerId) return;
+            dragPointerId = null;
+            try { fab.releasePointerCapture(event.pointerId); } catch { }
+            if (!isDraggingFab) return;
+            isDraggingFab = false;
+            suppressClickUntil = Date.now() + 300;
+            fab.classList.remove('xy-fab-dragging');
+            const rect = fab.getBoundingClientRect();
+            const { size, vw, minTop, maxTop } = getFabBounds();
+            const side = rect.left + size / 2 < vw / 2 ? 'left' : 'right';
+            const span = Math.max(1, maxTop - minTop);
+            const topRatio = Math.min(1, Math.max(0, (rect.top - minTop) / span));
+            const saved = { side, topRatio };
+            try { localStorage.setItem(FAB_POS_KEY, JSON.stringify(saved)); } catch { }
+            applyFabPosition(saved, true);
+        };
+        fab.addEventListener('pointerup', finishFabDrag);
+        fab.addEventListener('pointercancel', finishFabDrag);
+        fab.addEventListener('click', event => {
+            if (Date.now() < suppressClickUntil) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                return;
+            }
+            xyToggleWorkspace('files');
+        });
+    }
     const backdrop = xyEl('xy-backdrop');
     if (backdrop) backdrop.addEventListener('click', xyCloseWorkspace);
     const closeButton = xyEl('xy-close');
     if (closeButton) closeButton.addEventListener('click', xyCloseWorkspace);
+    const drawer = xyEl('xy-drawer');
+    const dragZones = drawer ? drawer.querySelectorAll('.xy-sheet-handle, .xy-head') : [];
+    let sheetStartY = 0;
+    let sheetDeltaY = 0;
+    let sheetDragging = false;
+    const onSheetTouchStart = event => {
+        if (!window.matchMedia('(max-width: 720px)').matches) return;
+        if (event.touches.length !== 1) return;
+        if (event.target.closest('button, a, input, select')) return;
+        sheetStartY = event.touches[0].clientY;
+        sheetDeltaY = 0;
+        sheetDragging = true;
+        drawer.classList.add('xy-no-transition');
+    };
+    const onSheetTouchMove = event => {
+        if (!sheetDragging || event.touches.length !== 1) return;
+        const dy = event.touches[0].clientY - sheetStartY;
+        if (dy > 0) {
+            sheetDeltaY = dy;
+            drawer.style.transform = `translateY(${Math.round(dy)}px)`;
+            event.preventDefault();
+        } else {
+            sheetDeltaY = 0;
+            drawer.style.transform = '';
+        }
+    };
+    const onSheetTouchEnd = () => {
+        if (!sheetDragging) return;
+        sheetDragging = false;
+        drawer.classList.remove('xy-no-transition');
+        const shouldClose = sheetDeltaY > 64;
+        sheetDeltaY = 0;
+        drawer.style.transform = '';
+        if (shouldClose) xyCloseWorkspace();
+    };
+    dragZones.forEach(zone => {
+        zone.addEventListener('touchstart', onSheetTouchStart, { passive: true });
+        zone.addEventListener('touchmove', onSheetTouchMove, { passive: false });
+        zone.addEventListener('touchend', onSheetTouchEnd, { passive: true });
+        zone.addEventListener('touchcancel', onSheetTouchEnd, { passive: true });
+    });
     app.querySelectorAll('.xy-tab').forEach(button => {
         button.addEventListener('click', () => {
             adoptLegacyPanels();
@@ -10762,12 +11438,17 @@ function initWorkspace() {
         xyPaneObserver = new ResizeObserver(() => xyQueueDrawerFit());
         app.querySelectorAll('.xy-pane').forEach(pane => xyPaneObserver.observe(pane));
     }
-    window.addEventListener('resize', () => {
+    const handleViewportResize = () => {
         clearTimeout(xyResizeTimer);
         xyResizeTimer = setTimeout(() => {
+            if (typeof xyApplySavedFabPos === 'function') xyApplySavedFabPos();
             if (app.classList.contains('xy-open')) xyFitDrawer(true);
         }, 120);
-    });
+    };
+    window.addEventListener('resize', handleViewportResize);
+    if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', handleViewportResize);
+    }
     if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(() => {
             if (app.classList.contains('xy-open')) xyScheduleDrawerFit();
