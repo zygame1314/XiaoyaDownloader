@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "xiaoyadownloader",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": false,
+  "assets": {
+    "directory": "."
+  }
+}
