@@ -8,8 +8,8 @@
 // @author      Yi
 // @version     2.0.4
 // @icon        https://www.ai-augmented.com/static/logo3.1dbbea8f.png
-// @homepageURL https://xiaoya.zygame1314.site
-// @supportURL  https://xiaoya.zygame1314.site
+// @homepageURL https://xiaoya.zygame1314.com
+// @supportURL  https://xiaoya.zygame1314.com
 // ==/UserScript==
 
 var isProgressBarVisible = true;
@@ -6741,7 +6741,7 @@ function initializeControlPanel() {
         tipsDisplay.style.opacity = '1';
         tipsDisplay.style.transform = 'translateY(0)';
         const tipsList = [
-            '教程：https://xiaoya.zygame1314.site。',
+            '教程：https://xiaoya.zygame1314.com。',
             '在「课件」页可以下载当前打开的单个课件。',
             '课程附件列表支持全选、批量下载和导出。',
             '脚本需要获取到课程资源后才能正常工作。',
