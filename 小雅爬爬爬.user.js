@@ -1935,6 +1935,7 @@ let totalProgressText;
 let totalDownloads = 0;
 let completedDownloads = 0;
 let totalProgressResetTimer = null;
+const activeDownloadProgress = new Map();
 if (!wrapperContainer) {
     wrapperContainer = document.createElement('div');
     wrapperContainer.id = 'downloadsWrapperContainer';
@@ -2066,6 +2067,7 @@ function hideTotalProgressNow() {
     totalProgressResetTimer = null;
     totalDownloads = 0;
     completedDownloads = 0;
+    activeDownloadProgress.clear();
     if (totalProgressBar) {
         totalProgressBar.style.display = 'none';
         const inner = totalProgressBar.firstChild;
@@ -2087,9 +2089,8 @@ function updateTotalProgress() {
         completedDownloads = totalDownloads;
     }
     let activeFraction = 0;
-    getActiveProgressItems().forEach(item => {
-        const frac = parseFloat(item.dataset.progress || '0');
-        if (!Number.isNaN(frac) && frac > 0) {
+    activeDownloadProgress.forEach(frac => {
+        if (typeof frac === 'number' && !Number.isNaN(frac) && frac > 0) {
             activeFraction += Math.min(1, frac);
         }
     });
@@ -2109,7 +2110,7 @@ function updateTotalProgress() {
         : `总进度 ${completedDownloads}/${totalDownloads} (${pct}%)`;
     if (done) {
         totalProgressResetTimer = setTimeout(() => {
-            if (completedDownloads >= totalDownloads && getActiveProgressItems().length === 0) {
+            if (completedDownloads >= totalDownloads && activeDownloadProgress.size === 0) {
                 hideTotalProgressNow();
                 updateDownloadsContainerVisibility();
                 if (typeof xyScheduleDrawerFit === 'function') xyScheduleDrawerFit();
@@ -2273,12 +2274,14 @@ function courseDownload(file_url, file_name) {
         progressContainer.appendChild(progressBarContainer);
         progressContainer.appendChild(metaRow);
         container.appendChild(progressContainer);
+        activeDownloadProgress.set(progressContainer, 0);
         window.AbortController = window.AbortController || {};
         window.AbortController[file_name] = controller;
         let settled = false;
         const finishTask = (ok, err) => {
             if (settled) return;
             settled = true;
+            activeDownloadProgress.delete(progressContainer);
             progressContainer.dataset.progress = '1';
             completedDownloads++;
             removeProgressItem(progressContainer);
@@ -2326,6 +2329,9 @@ function handleThirdPartyDownload(file_url, file_name, progressBar, progressPerc
     downloadLink.click();
     document.body.removeChild(downloadLink);
     progressContainer.dataset.progress = '1';
+    if (activeDownloadProgress.has(progressContainer)) {
+        activeDownloadProgress.set(progressContainer, 1);
+    }
     progressBar.style.width = '100%';
     progressPercentText.textContent = '100%';
     setTimeout(() => {
@@ -2352,6 +2358,7 @@ function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar,
             function processResult(result) {
                 if (result.done) {
                     const blob = new Blob(chunks, { type: 'application/octet-stream' });
+                    chunks.length = 0;
                     const downloadUrl = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = downloadUrl;
@@ -2359,10 +2366,13 @@ function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar,
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
-                    setTimeout(() => URL.revokeObjectURL(downloadUrl), 10000);
+                    setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
                     progressBar.style.width = '100%';
                     progressPercentText.textContent = '100%';
                     progressContainer.dataset.progress = '1';
+                    if (activeDownloadProgress.has(progressContainer)) {
+                        activeDownloadProgress.set(progressContainer, 1);
+                    }
                     resolve();
                     return;
                 }
@@ -2375,6 +2385,9 @@ function handleFetchDownload(file_url, token, signal, fileSizeSpan, progressBar,
                         const fraction = Math.min(1, receivedBytes / contentLength);
                         const pct = Math.round(fraction * 100);
                         progressContainer.dataset.progress = fraction.toFixed(3);
+                        if (activeDownloadProgress.has(progressContainer)) {
+                            activeDownloadProgress.set(progressContainer, fraction);
+                        }
                         progressBar.style.width = `${pct}%`;
                         progressPercentText.textContent = `${pct}%`;
                         updateTotalProgress();
@@ -2807,9 +2820,24 @@ async function handleBulkDownload() {
         startBulkDownload();
     }
 }
+async function runWithConcurrency(items, limit, worker) {
+    const results = new Array(items.length);
+    let cursor = 0;
+    const workerCount = Math.min(Math.max(1, limit), items.length);
+    const runners = Array.from({ length: workerCount }, async () => {
+        while (true) {
+            const idx = cursor++;
+            if (idx >= items.length) break;
+            results[idx] = await worker(items[idx], idx);
+        }
+    });
+    await Promise.all(runners);
+    return results;
+}
 async function processDownloadQueue(downloadQueue) {
     const useThirdPartyDownload = localStorage.getItem('useThirdPartyDownload') === 'true';
-    for (let file of downloadQueue) {
+    const concurrency = useThirdPartyDownload ? 1 : 4;
+    await runWithConcurrency(downloadQueue, concurrency, async file => {
         try {
             console.log(`准备下载: ${file.name}`);
             const fileUrl = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
@@ -2817,23 +2845,31 @@ async function processDownloadQueue(downloadQueue) {
                 handleStreamUrl(fileUrl, file.name);
                 completedDownloads++;
                 updateTotalProgress();
-                continue;
+                return;
             }
-            courseDownload(fileUrl, file.name).then(() => {
-                console.log(`完成下载: ${file.name}`);
-                xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt);
-            }).catch(error => {
-                console.error(`下载失败: ${file.name}`, error);
-            });
             if (useThirdPartyDownload) {
+                courseDownload(fileUrl, file.name).then(() => {
+                    console.log(`完成下载: ${file.name}`);
+                    xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt);
+                }).catch(error => {
+                    console.error(`下载失败: ${file.name}`, error);
+                });
                 await new Promise(resolve => setTimeout(resolve, 500));
+            } else {
+                try {
+                    await courseDownload(fileUrl, file.name);
+                    console.log(`完成下载: ${file.name}`);
+                    xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt);
+                } catch (error) {
+                    console.error(`下载失败: ${file.name}`, error);
+                }
             }
         } catch (error) {
             console.error(`处理文件失败: ${file.name}`, error);
             completedDownloads++;
             updateTotalProgress();
         }
-    }
+    });
 }
 function sortList(order) {
     const downloadList = document.getElementById("download_list");
@@ -6074,12 +6110,21 @@ function initializeControlPanel() {
         }
         showNotification('正在获取下载链接...', 'info');
         try {
-            const filesWithUrls = await Promise.all(
-                selectedFiles.map(async file => {
+            let failedCount = 0;
+            const resolvedFiles = await runWithConcurrency(selectedFiles, 4, async file => {
+                try {
                     const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
-                })
-            );
+                } catch (err) {
+                    failedCount++;
+                    console.error(`获取下载链接失败: ${file.filename}`, err);
+                    return null;
+                }
+            });
+            const filesWithUrls = resolvedFiles.filter(Boolean);
+            if (filesWithUrls.length === 0) {
+                throw new Error('所有选中文件均获取下载链接失败');
+            }
             const referer = window.location.href;
             const cookieString = document.cookie;
             let ef2Content = '';
@@ -6093,13 +6138,19 @@ function initializeControlPanel() {
             });
             ef2Content += '\r\n';
             const blob = new Blob([ef2Content], { type: 'text/plain' });
+            const blobUrl = URL.createObjectURL(blob);
             const downloadLink = document.createElement('a');
-            downloadLink.href = URL.createObjectURL(blob);
+            downloadLink.href = blobUrl;
             downloadLink.download = `${await getCourseName()}_课件链接.ef2`;
             document.body.appendChild(downloadLink);
             downloadLink.click();
             document.body.removeChild(downloadLink);
-            showNotification('导出成功!', 'info');
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            if (failedCount > 0) {
+                showNotification(`导出完成：成功 ${filesWithUrls.length} 个，失败 ${failedCount} 个`, 'warning');
+            } else {
+                showNotification('导出成功!', 'info');
+            }
         } catch (error) {
             console.error('导出ef2文件时发生错误:', error);
             showNotification('导出失败,请重试', 'error');
@@ -6123,19 +6174,36 @@ function initializeControlPanel() {
         }
         showNotification('正在获取下载链接...', 'info');
         try {
-            const urls = await Promise.all(
-                selectedFiles.map(file => window.getDownloadUrl(file.quoteId, { video: file.isVideo }))
-            );
+            let failedCount = 0;
+            const resolvedUrls = await runWithConcurrency(selectedFiles, 4, async file => {
+                try {
+                    return await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
+                } catch (err) {
+                    failedCount++;
+                    console.error(`获取下载链接失败: ${file.quoteId}`, err);
+                    return null;
+                }
+            });
+            const urls = resolvedUrls.filter(Boolean);
+            if (urls.length === 0) {
+                throw new Error('所有选中文件均获取下载链接失败');
+            }
             let txtContent = urls.join('\r\n');
             console.log('TXT 内容长度:', txtContent.length);
             const blob = new Blob([txtContent], { type: 'text/plain;charset=utf-8;' });
+            const blobUrl = URL.createObjectURL(blob);
             const downloadLink = document.createElement('a');
-            downloadLink.href = URL.createObjectURL(blob);
+            downloadLink.href = blobUrl;
             downloadLink.download = `${await getCourseName()}_课件链接.txt`;
             document.body.appendChild(downloadLink);
             downloadLink.click();
             document.body.removeChild(downloadLink);
-            showNotification('导出成功!', 'info');
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            if (failedCount > 0) {
+                showNotification(`导出完成：成功 ${urls.length} 个，失败 ${failedCount} 个`, 'warning');
+            } else {
+                showNotification('导出成功!', 'info');
+            }
         } catch (error) {
             console.error('导出txt文件时发生错误:', error);
             showNotification('导出失败,请重试', 'error');
@@ -6175,12 +6243,21 @@ function initializeControlPanel() {
         }
         showNotification('正在获取下载链接...', 'info');
         try {
-            const filesWithUrls = await Promise.all(
-                selectedFiles.map(async file => {
+            let failedCount = 0;
+            const resolvedFiles = await runWithConcurrency(selectedFiles, 4, async file => {
+                try {
                     const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
-                })
-            );
+                } catch (err) {
+                    failedCount++;
+                    console.error(`获取下载链接失败: ${file.filename}`, err);
+                    return null;
+                }
+            });
+            const filesWithUrls = resolvedFiles.filter(Boolean);
+            if (filesWithUrls.length === 0) {
+                throw new Error('所有选中文件均获取下载链接失败');
+            }
             const jsonContent = JSON.stringify({
                 exportDate: new Date().toISOString(),
                 totalFiles: filesWithUrls.length,
@@ -6188,13 +6265,19 @@ function initializeControlPanel() {
             }, null, 2);
             console.log('JSON 内容长度:', jsonContent.length);
             const blob = new Blob([jsonContent], { type: 'application/json;charset=utf-8;' });
+            const blobUrl = URL.createObjectURL(blob);
             const downloadLink = document.createElement('a');
-            downloadLink.href = URL.createObjectURL(blob);
+            downloadLink.href = blobUrl;
             downloadLink.download = `${await getCourseName()}_课件数据.json`;
             document.body.appendChild(downloadLink);
             downloadLink.click();
             document.body.removeChild(downloadLink);
-            showNotification('导出成功!', 'info');
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            if (failedCount > 0) {
+                showNotification(`导出完成：成功 ${filesWithUrls.length} 个，失败 ${failedCount} 个`, 'warning');
+            } else {
+                showNotification('导出成功!', 'info');
+            }
         } catch (error) {
             console.error('导出json文件时发生错误:', error);
             showNotification('导出失败,请重试', 'error');
@@ -6230,12 +6313,21 @@ function initializeControlPanel() {
         }
         showNotification('正在获取下载链接...', 'info');
         try {
-            const filesWithUrls = await Promise.all(
-                selectedFiles.map(async file => {
+            let failedCount = 0;
+            const resolvedFiles = await runWithConcurrency(selectedFiles, 4, async file => {
+                try {
                     const url = await window.getDownloadUrl(file.quoteId, { video: file.isVideo });
                     return { ...file, url };
-                })
-            );
+                } catch (err) {
+                    failedCount++;
+                    console.error(`获取下载链接失败: ${file.filename}`, err);
+                    return null;
+                }
+            });
+            const filesWithUrls = resolvedFiles.filter(Boolean);
+            if (filesWithUrls.length === 0) {
+                throw new Error('所有选中文件均获取下载链接失败');
+            }
             csvContent = headers.join(',') + '\n';
             filesWithUrls.forEach(file => {
                 const row = [
@@ -6252,13 +6344,19 @@ function initializeControlPanel() {
             });
             console.log('CSV 内容长度:', csvContent.length);
             const blob = new Blob(['\ufeff' + csvContent], { type: 'text/csv;charset=utf-8;' });
+            const blobUrl = URL.createObjectURL(blob);
             const downloadLink = document.createElement('a');
-            downloadLink.href = URL.createObjectURL(blob);
+            downloadLink.href = blobUrl;
             downloadLink.download = `${await getCourseName()}_课件表格.csv`;
             document.body.appendChild(downloadLink);
             downloadLink.click();
             document.body.removeChild(downloadLink);
-            showNotification('导出成功!', 'info');
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+            if (failedCount > 0) {
+                showNotification(`导出完成：成功 ${filesWithUrls.length} 个，失败 ${failedCount} 个`, 'warning');
+            } else {
+                showNotification('导出成功!', 'info');
+            }
         } catch (error) {
             console.error('导出CSV文件时发生错误:', error);
             showNotification('导出失败,请重试', 'error');
@@ -6293,19 +6391,6 @@ function initializeControlPanel() {
             }
             n++;
         }
-    }
-    async function runWithConcurrency(items, limit, worker) {
-        const results = new Array(items.length);
-        let cursor = 0;
-        const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-            while (true) {
-                const idx = cursor++;
-                if (idx >= items.length) break;
-                results[idx] = await worker(items[idx], idx);
-            }
-        });
-        await Promise.all(runners);
-        return results;
     }
     async function buildZipFolderNameMap(selectedFiles) {
         const folderNames = {};
