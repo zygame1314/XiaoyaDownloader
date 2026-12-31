@@ -440,32 +440,82 @@ function handleStreamUrl(url, name) {
     }
 }
 const XY_DOWNLOADED_KEY = 'xy_downloaded_records_v1';
+const XY_DOWNLOADED_FLUSH_DELAY_MS = 100;
+let xyDownloadedRecordsCache = null;
+let xyDownloadedRecordsDirty = false;
+let xyDownloadedFlushTimer = null;
+const xyDownloadListRowIndex = new Map();
+function xyResetDownloadedRecordsCache() {
+    xyDownloadedRecordsCache = null;
+    xyDownloadedRecordsDirty = false;
+    if (xyDownloadedFlushTimer !== null) {
+        clearTimeout(xyDownloadedFlushTimer);
+        xyDownloadedFlushTimer = null;
+    }
+}
 function xyLoadDownloadedRecords() {
+    if (xyDownloadedRecordsCache !== null) {
+        return xyDownloadedRecordsCache;
+    }
     try {
         const raw = localStorage.getItem(XY_DOWNLOADED_KEY);
         const parsed = raw ? JSON.parse(raw) : {};
-        return parsed && typeof parsed === 'object' ? parsed : {};
+        xyDownloadedRecordsCache = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
     } catch {
-        return {};
+        xyDownloadedRecordsCache = {};
     }
+    return xyDownloadedRecordsCache;
 }
 function xySaveDownloadedRecords(records) {
+    xyDownloadedRecordsCache = records && typeof records === 'object' && !Array.isArray(records) ? records : {};
+    xyDownloadedRecordsDirty = false;
+    if (xyDownloadedFlushTimer !== null) {
+        clearTimeout(xyDownloadedFlushTimer);
+        xyDownloadedFlushTimer = null;
+    }
     try {
-        const groupIds = Object.keys(records);
+        const groupIds = Object.keys(xyDownloadedRecordsCache);
         if (groupIds.length > 60) {
             groupIds
                 .sort((a, b) => {
-                    const maxA = Math.max(0, ...Object.values(records[a] || {}).map(v => v?.downloadedAt || 0));
-                    const maxB = Math.max(0, ...Object.values(records[b] || {}).map(v => v?.downloadedAt || 0));
+                    const maxA = Math.max(0, ...Object.values(xyDownloadedRecordsCache[a] || {}).map(v => v?.downloadedAt || 0));
+                    const maxB = Math.max(0, ...Object.values(xyDownloadedRecordsCache[b] || {}).map(v => v?.downloadedAt || 0));
                     return maxB - maxA;
                 })
                 .slice(60)
-                .forEach(id => delete records[id]);
+                .forEach(id => delete xyDownloadedRecordsCache[id]);
         }
-        localStorage.setItem(XY_DOWNLOADED_KEY, JSON.stringify(records));
+        localStorage.setItem(XY_DOWNLOADED_KEY, JSON.stringify(xyDownloadedRecordsCache));
     } catch (e) {
         console.warn('保存已下载记录失败:', e);
     }
+}
+function xyFlushDownloadedRecords() {
+    if (xyDownloadedFlushTimer !== null) {
+        clearTimeout(xyDownloadedFlushTimer);
+        xyDownloadedFlushTimer = null;
+    }
+    if (!xyDownloadedRecordsDirty || xyDownloadedRecordsCache === null) return;
+    xySaveDownloadedRecords(xyDownloadedRecordsCache);
+}
+function xyScheduleDownloadedRecordsFlush() {
+    xyDownloadedRecordsDirty = true;
+    if (xyDownloadedFlushTimer !== null) {
+        clearTimeout(xyDownloadedFlushTimer);
+    }
+    xyDownloadedFlushTimer = setTimeout(() => {
+        xyDownloadedFlushTimer = null;
+        xyFlushDownloadedRecords();
+    }, XY_DOWNLOADED_FLUSH_DELAY_MS);
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', (event) => {
+        if (!event || event.key === null || event.key === XY_DOWNLOADED_KEY) {
+            xyResetDownloadedRecordsCache();
+        }
+    });
+    window.addEventListener('pagehide', xyFlushDownloadedRecords);
+    window.addEventListener('beforeunload', xyFlushDownloadedRecords);
 }
 function xyParseTimestamp(value) {
     if (!value) return NaN;
@@ -509,21 +559,53 @@ function xyRenderDownloadBadge(nameRow, status) {
         nameRow.appendChild(badge);
     }
 }
-function xyRefreshRowDownloadBadge(resourceId, groupId) {
-    if (!resourceId) return;
-    const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
-    const rows = document.querySelectorAll('#download_list .file-item');
-    for (const row of rows) {
-        const link = row.querySelector('a.download-link');
-        if (!link || String(link.getAttribute('data-resource-id')) !== String(resourceId)) continue;
-        const updatedAt = link.getAttribute('data-updated-at') || '';
-        const status = xyGetDownloadStatus(gid, resourceId, updatedAt);
-        row.setAttribute('data-dl-status', status);
-        const nameRow = row.querySelector('.file-name-row');
-        xyRenderDownloadBadge(nameRow, status);
-    }
+function xyClearDownloadListRowIndex() {
+    xyDownloadListRowIndex.clear();
 }
-function xyMarkResourceDownloaded(groupId, resourceId, updatedAt) {
+function xyIndexDownloadListRow(resourceId, row) {
+    if (resourceId == null || resourceId === '' || !row) return;
+    xyDownloadListRowIndex.set(String(resourceId), row);
+}
+function xyGetDownloadListRow(resourceId) {
+    if (resourceId == null || resourceId === '') return null;
+    const key = String(resourceId);
+    const cached = xyDownloadListRowIndex.get(key);
+    if (cached && cached.isConnected) {
+        return cached;
+    }
+    if (cached) {
+        xyDownloadListRowIndex.delete(key);
+    }
+    if (typeof document === 'undefined' || typeof document.querySelector !== 'function') {
+        return null;
+    }
+    const escapedKey = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(key)
+        : key.replace(/["\\]/g, '\\$&');
+    const link = document.querySelector(`#download_list .file-item a.download-link[data-resource-id="${escapedKey}"]`);
+    const row = link ? link.closest('.file-item') : null;
+    if (row) {
+        xyDownloadListRowIndex.set(key, row);
+        return row;
+    }
+    return null;
+}
+function xyRefreshRowDownloadBadge(resourceId, groupId, precomputedStatus) {
+    if (!resourceId) return;
+    const row = xyGetDownloadListRow(resourceId);
+    if (!row) return;
+    let status = precomputedStatus;
+    if (status === undefined) {
+        const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
+        const link = row.querySelector('a.download-link');
+        const updatedAt = link ? (link.getAttribute('data-updated-at') || '') : '';
+        status = xyGetDownloadStatus(gid, resourceId, updatedAt);
+    }
+    row.setAttribute('data-dl-status', status);
+    const nameRow = row.querySelector('.file-name-row');
+    xyRenderDownloadBadge(nameRow, status);
+}
+function xyMarkResourceDownloaded(groupId, resourceId, updatedAt, options) {
     const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
     if (!gid || !resourceId) return;
     const records = xyLoadDownloadedRecords();
@@ -535,8 +617,39 @@ function xyMarkResourceDownloaded(groupId, resourceId, updatedAt) {
         updatedAt: String(updatedAt || ''),
         downloadedAt: Date.now()
     };
+    if (options && options.deferred) {
+        xyScheduleDownloadedRecordsFlush();
+    } else {
+        xySaveDownloadedRecords(records);
+    }
+    xyRefreshRowDownloadBadge(resourceId, gid, 'downloaded');
+}
+function xyMarkResourcesDownloadedBatch(groupId, items) {
+    const gid = groupId || currentResourcesGroupId || getGroupIdFromUrl();
+    if (!gid || !Array.isArray(items) || items.length === 0) return;
+    const records = xyLoadDownloadedRecords();
+    const gKey = String(gid);
+    if (!records[gKey] || typeof records[gKey] !== 'object') {
+        records[gKey] = {};
+    }
+    const now = Date.now();
+    const updatedIds = [];
+    for (const item of items) {
+        if (!item) continue;
+        const resourceId = item.resourceId ?? item.id;
+        if (!resourceId) continue;
+        const updatedAt = item.updatedAt ?? item.updated_at ?? '';
+        records[gKey][String(resourceId)] = {
+            updatedAt: String(updatedAt || ''),
+            downloadedAt: now
+        };
+        updatedIds.push(resourceId);
+    }
+    if (updatedIds.length === 0) return;
     xySaveDownloadedRecords(records);
-    xyRefreshRowDownloadBadge(resourceId, gid);
+    for (const resourceId of updatedIds) {
+        xyRefreshRowDownloadBadge(resourceId, gid, 'downloaded');
+    }
 }
 function xyUpdateSelectionCounts() {
     const checked = document.querySelectorAll("#download_list .file-item input[type='checkbox'][data-visible='true']:checked").length;
@@ -727,6 +840,7 @@ async function parseContent() {
     }
     var download_list = document.getElementById("download_list");
     download_list.innerHTML = '';
+    xyClearDownloadListRowIndex();
     const selectAllReset = document.getElementById('selectAllCheckbox');
     if (selectAllReset) selectAllReset.checked = false;
     xyUpdateSelectionCounts();
@@ -999,7 +1113,9 @@ async function parseContent() {
     for (const resource of course_resources) {
         if (LIST_SKIP_TYPES.has(Number(resource.type))) continue;
         if (!resource.quote_id) continue;
-        fragment.appendChild(createFileItem(resource));
+        const fileItem = createFileItem(resource);
+        xyIndexDownloadListRow(resource.id, fileItem);
+        fragment.appendChild(fileItem);
     }
     download_list.appendChild(fragment);
     function toggleFailedContainer() {
@@ -2821,7 +2937,7 @@ async function processDownloadQueue(downloadQueue) {
             }
             courseDownload(fileUrl, file.name).then(() => {
                 console.log(`完成下载: ${file.name}`);
-                xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt);
+                xyMarkResourceDownloaded(currentResourcesGroupId || getGroupIdFromUrl(), file.resourceId, file.updatedAt, { deferred: true });
             }).catch(error => {
                 console.error(`下载失败: ${file.name}`, error);
             });
@@ -6456,9 +6572,7 @@ function initializeControlPanel() {
                 document.body.removeChild(downloadLink);
                 setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
                 const gid = currentResourcesGroupId || getGroupIdFromUrl();
-                succeededFiles.forEach(file => {
-                    xyMarkResourceDownloaded(gid, file.resourceId, file.updatedAt);
-                });
+                xyMarkResourcesDownloadedBatch(gid, succeededFiles);
                 if (failedFiles.length > 0) {
                     updateProgress(`ZIP已生成（成功 ${succeededFiles.length} 个，失败 ${failedFiles.length} 个）`, 100);
                     showNotification(`ZIP 打包完成：成功 ${succeededFiles.length} 个，失败 ${failedFiles.length} 个（已附下载失败清单.txt）`, 'warning');
@@ -8628,6 +8742,7 @@ function hpApplyItems(gid, items) {
         if (HP_SKIP_TYPES.has(item.type)) continue;
         const row = hpBuildListRow(item);
         if (!row) continue;
+        xyIndexDownloadListRow(item.id, row);
         fragment.appendChild(row);
         existing.add(item.id);
         added++;
