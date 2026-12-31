@@ -350,6 +350,14 @@ document.head.appendChild(styleSheet);
 function xyIcon(name, className = '') {
     return `<i class="fa-solid fa-${name} xy-icon${className ? ' ' + className : ''}" aria-hidden="true"></i>`;
 }
+function escapeHtml(value) {
+    return String(value == null ? '' : value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 function loadCustomFilters() {
     try {
         const savedFilters = localStorage.getItem('customQuickFilters');
@@ -1567,7 +1575,7 @@ function createInfoContent(data) {
         display: none;
     `;
     const getIconForFileType = (fileName) => {
-        const extension = fileName.split('.').pop().toLowerCase();
+        const extension = String(fileName || '').split('.').pop().toLowerCase();
         const icons = {
             pdf: xyIcon('file-pdf'), doc: xyIcon('file-word'), docx: xyIcon('file-word'), xls: xyIcon('file-excel'), xlsx: xyIcon('file-excel'), ppt: xyIcon('file-powerpoint'), pptx: xyIcon('file-powerpoint'),
             default: xyIcon('file')
@@ -1579,23 +1587,23 @@ function createInfoContent(data) {
     let contentHtml = `
         <div class="file-header">
             <div class="file-icon">${fileIcon}</div>
-            <h1>${data.FileName}</h1>
+            <h1>${escapeHtml(data.FileName)}</h1>
         </div>
         <div class="info-grid">
             <div class="info-item">
                 <span class="icon">${xyIcon('ruler')}</span>
                 <span class="label">文件大小:</span>
-                <span class="value">${formatFileSize(data.FileSize)}</span>
+                <span class="value">${escapeHtml(formatFileSize(data.FileSize))}</span>
             </div>
             <div class="info-item">
                 <span class="icon">${xyIcon('clock')}</span>
                 <span class="label">创建时间:</span>
-                <span class="value">${formatDate(data.CreateTime)}</span>
+                <span class="value">${escapeHtml(formatDate(data.CreateTime))}</span>
             </div>
             <div class="info-item">
                 <span class="icon">${xyIcon('arrows-rotate')}</span>
                 <span class="label">修改时间:</span>
-                <span class="value">${formatDate(data.LastTime)}</span>
+                <span class="value">${escapeHtml(formatDate(data.LastTime))}</span>
             </div>
         </div>
     `;
@@ -1605,12 +1613,12 @@ function createInfoContent(data) {
             <div class="info-item">
                 <span class="icon">${xyIcon('book-open')}</span>
                 <span class="label">页数:</span>
-                <span class="value">${data.PageCount}</span>
+                <span class="value">${escapeHtml(data.PageCount)}</span>
             </div>
             <div class="info-item">
                 <span class="icon">${xyIcon('font')}</span>
                 <span class="label">字数:</span>
-                <span class="value">${characterCount}</span>
+                <span class="value">${escapeHtml(characterCount)}</span>
             </div>
         </div>
         <h2 class="section-title">${xyIcon('file-lines')} 文本内容提取</h2>
@@ -1634,22 +1642,22 @@ function createInfoContent(data) {
             <div class="info-item">
                 <span class="icon">${xyIcon('film')}</span>
                 <span class="label">幻灯片数:</span>
-                <span class="value">${data.SlideCount}</span>
+                <span class="value">${escapeHtml(data.SlideCount)}</span>
             </div>
             <div class="info-item">
                 <span class="icon">${xyIcon('ruler-combined')}</span>
                 <span class="label">尺寸:</span>
-                <span class="value">${data.Width} x ${data.Height}</span>
+                <span class="value">${escapeHtml(data.Width)} x ${escapeHtml(data.Height)}</span>
             </div>
             <div class="info-item">
                 <span class="icon">${xyIcon('square')}</span>
                 <span class="label">比例:</span>
-                <span class="value">${data.Ratio}</span>
+                <span class="value">${escapeHtml(data.Ratio)}</span>
             </div>
         </div>
         <h2 class="section-title">${xyIcon('display')} 幻灯片标题</h2>
         <ul class="slide-names">
-            ${data.SlideNames.split(';').map(name => `<li>${name.trim()}</li>`).join('')}
+            ${String(data.SlideNames || '').split(';').map(name => `<li>${escapeHtml(name.trim())}</li>`).join('')}
         </ul>
     `;
     } else if (data.SheetCount !== undefined) {
@@ -1658,12 +1666,12 @@ function createInfoContent(data) {
             <div class="info-item">
                 <span class="icon">${xyIcon('table-cells')}</span>
                 <span class="label">工作表数:</span>
-                <span class="value">${data.SheetCount}</span>
+                <span class="value">${escapeHtml(data.SheetCount)}</span>
             </div>
         </div>
         <h2 class="section-title">${xyIcon('table-list')} 工作表名称</h2>
         <ul class="sheet-names">
-            ${data.SheetNames.split(';').map(name => `<li>${name.trim()}</li>`).join('')}
+            ${String(data.SheetNames || '').split(';').map(name => `<li>${escapeHtml(name.trim())}</li>`).join('')}
         </ul>
     `;
     }
@@ -1677,9 +1685,16 @@ function createInfoContent(data) {
         let currentMatchIndex = -1;
         let matches = [];
         function highlightText(searchTerm) {
-            const innerHTML = textContentDiv.innerHTML.replace(/<span class="highlight current">(.*?)<\/span>/gi, '$1')
-                .replace(/<span class="highlight">(.*?)<\/span>/gi, '$1');
-            textContentDiv.innerHTML = innerHTML;
+            const existingHighlights = textContentDiv.querySelectorAll('span.highlight');
+            existingHighlights.forEach((span) => {
+                const parent = span.parentNode;
+                if (!parent) return;
+                while (span.firstChild) {
+                    parent.insertBefore(span.firstChild, span);
+                }
+                parent.removeChild(span);
+            });
+            textContentDiv.normalize();
             if (!searchTerm) {
                 matches = [];
                 currentMatchIndex = -1;
@@ -1687,13 +1702,41 @@ function createInfoContent(data) {
                 nextButton.disabled = true;
                 return;
             }
-            const regex = new RegExp(`(${searchTerm})`, 'gi');
-            let matchCount = 0;
-            const replacer = (match) => {
-                matchCount++;
-                return `<span class="highlight">${match}</span>`;
-            };
-            textContentDiv.innerHTML = innerHTML.replace(regex, replacer);
+            const escapedTerm = searchTerm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const regex = new RegExp(escapedTerm, 'gi');
+            const walker = document.createTreeWalker(textContentDiv, NodeFilter.SHOW_TEXT);
+            const textNodes = [];
+            let currentNode;
+            while ((currentNode = walker.nextNode())) {
+                if (currentNode.nodeValue && currentNode.nodeValue.length > 0) {
+                    textNodes.push(currentNode);
+                }
+            }
+            textNodes.forEach((textNode) => {
+                const text = textNode.nodeValue;
+                regex.lastIndex = 0;
+                let match = regex.exec(text);
+                if (!match) return;
+                const fragment = document.createDocumentFragment();
+                let lastIndex = 0;
+                while (match !== null) {
+                    if (match.index > lastIndex) {
+                        fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)));
+                    }
+                    const highlightSpan = document.createElement('span');
+                    highlightSpan.className = 'highlight';
+                    highlightSpan.textContent = match[0];
+                    fragment.appendChild(highlightSpan);
+                    lastIndex = match.index + match[0].length;
+                    match = regex.exec(text);
+                }
+                if (lastIndex < text.length) {
+                    fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
+                }
+                if (textNode.parentNode) {
+                    textNode.parentNode.replaceChild(fragment, textNode);
+                }
+            });
             matches = textContentDiv.querySelectorAll('.highlight');
             if (matches.length > 0) {
                 currentMatchIndex = 0;
@@ -2004,35 +2047,35 @@ function formatTextContent(text) {
                 formattedContent += '</ul>';
                 inList = false;
             }
-            formattedContent += `<h2>${line}</h2>`;
+            formattedContent += `<h2>${escapeHtml(line)}</h2>`;
         }
         else if (line.match(/^\d+[\.\、\.．]/)) {
             if (inList) {
                 formattedContent += '</ul>';
                 inList = false;
             }
-            formattedContent += `<h3>${line}</h3>`;
+            formattedContent += `<h3>${escapeHtml(line)}</h3>`;
         }
         else if (line.match(/^[①②③④⑤⑥⑦⑧⑨⑩]/)) {
             if (!inList) {
                 formattedContent += '<ul>';
                 inList = true;
             }
-            formattedContent += `<li>${line}</li>`;
+            formattedContent += `<li>${escapeHtml(line)}</li>`;
         }
         else if (line.match(/^[•⚫-]/)) {
             if (!inList) {
                 formattedContent += '<ul>';
                 inList = true;
             }
-            formattedContent += `<li>${line.replace(/^[•⚫-]\s*/, '')}</li>`;
+            formattedContent += `<li>${escapeHtml(line.replace(/^[•⚫-]\s*/, ''))}</li>`;
         }
         else {
             if (inList) {
                 formattedContent += '</ul>';
                 inList = false;
             }
-            formattedContent += `<p>${line}</p>`;
+            formattedContent += `<p>${escapeHtml(line)}</p>`;
         }
     });
     if (inList) {
@@ -3592,11 +3635,7 @@ function addPreviewButtonListeners() {
     });
 }
 function treeEscapeHtml(value) {
-    return String(value == null ? '' : value)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+    return escapeHtml(value);
 }
 function treeShortId(id) {
     const value = String(id || '');
@@ -7624,7 +7663,7 @@ function createPreviewLink(href, content) {
         textOverflow: "ellipsis",
     });
     const downloadIcon = xyIcon('download', 'xy-quick-link-icon');
-    previewLink.innerHTML = `${downloadIcon}<span style="overflow: hidden; text-overflow: ellipsis;">${content}</span>`;
+    previewLink.innerHTML = `${downloadIcon}<span style="overflow: hidden; text-overflow: ellipsis;">${escapeHtml(content)}</span>`;
     previewLink.title = content;
     addPreviewLinkEventListeners(previewLink);
     const list = document.getElementById("downloadInterface");
@@ -7722,8 +7761,8 @@ function updateTeacherInfo(teacherInfo) {
             <div class="teacher-list" style="font-weight: bold;">
                 ${teacherInfo.map((teacher) => `
                     <div class="teacher-item" style="margin-bottom: 10px; padding: 10px; background-color: #FFE0B2; border-radius: 5px;">
-                        <div class="teacher-name" style="margin-bottom: 5px;">${teacher.nickname}</div>
-                        <div class="teacher-number" style="color: #757575;">${teacher.studentNumber}</div>
+                        <div class="teacher-name" style="margin-bottom: 5px;">${escapeHtml(teacher.nickname)}</div>
+                        <div class="teacher-number" style="color: #757575;">${escapeHtml(teacher.studentNumber)}</div>
                     </div>
                 `).join("")}
             </div>
@@ -8078,14 +8117,14 @@ function displayUserInfo(userInfo, resultsDiv) {
         const user = userInfo[0];
         resultsDiv.innerHTML = `
             <div class="user-info">
-                <p><strong>用户名:</strong> ${user.loginName || "未知"}</p>
-                <p><strong>昵称:</strong> ${user.nickname || "未知"}</p>
-                <p><strong>姓名:</strong> ${user.realname || "未知"}</p>
-                <p><strong>性别:</strong> ${user.sex || "未知"}</p>
-                <p><strong>邮箱:</strong> ${user.email || "未知"}</p>
-                <p><strong>电话:</strong> ${user.phone || "未知"}</p>
-                <p><strong>学校:</strong> ${user.schoolName || "未知"}</p>
-                <p><strong>QQ:</strong> ${user.qq || "未知"}</p>
+                <p><strong>用户名:</strong> ${escapeHtml(user.loginName || "未知")}</p>
+                <p><strong>昵称:</strong> ${escapeHtml(user.nickname || "未知")}</p>
+                <p><strong>姓名:</strong> ${escapeHtml(user.realname || "未知")}</p>
+                <p><strong>性别:</strong> ${escapeHtml(user.sex || "未知")}</p>
+                <p><strong>邮箱:</strong> ${escapeHtml(user.email || "未知")}</p>
+                <p><strong>电话:</strong> ${escapeHtml(user.phone || "未知")}</p>
+                <p><strong>学校:</strong> ${escapeHtml(user.schoolName || "未知")}</p>
+                <p><strong>QQ:</strong> ${escapeHtml(user.qq || "未知")}</p>
             </div>
         `;
     } else {
